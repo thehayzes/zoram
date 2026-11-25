@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101311">
+    <title>ATom — Home Agent</title>
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="ATom home">
+          <span class="brand-mark" aria-hidden="true">A</span>
+          <span>ATom</span>
+        </a>
+        <div class="runtime"><span class="runtime-dot"></span><span id="runtime-status">Connecting…</span></div>
+      </header>
+
+      <section class="conversation" aria-labelledby="welcome-title">
+        <div class="welcome" id="welcome">
+          <div class="orb" aria-hidden="true"><span></span></div>
+          <p class="eyebrow">YOUR HOME AGENT</p>
+          <h1 id="welcome-title">I’m here.</h1>
+          <p class="welcome-copy">A first step toward a more helpful home. Ask me anything to get started.</p>
+          <div class="coming-next"><span class="pulse"></span>Voice and integrations are on the way</div>
+        </div>
+        <div class="messages" id="messages" aria-live="polite" aria-label="Conversation"></div>
+      </section>
+
+      <form class="composer" id="chat-form">
+        <label class="sr-only" for="message-input">Message ATom</label>
+        <textarea id="message-input" name="message" rows="1" maxlength="8000" placeholder="Talk to ATom…" required></textarea>
+        <button class="send-button" id="send-button" type="submit" aria-label="Send message">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-7 7 7-7 7 7"/></svg>
+        </button>
+      </form>
+      <p class="footnote">Early preview · Messages are sent to your configured model provider</p>
+    </main>
+  </body>
+</html>
