@@ -1,24 +1,41 @@
 # ATom
 
-ATom is an always-on, voice-first personal agent for a home server. This first
-milestone is a small local web shell and a text-chat connection to an
-OpenAI-compatible chat completions API. Voice, MCP tools, Home Assistant, and
-AT Protocol integrations are not connected yet.
+ATom is an always-on, voice-first personal agent for a home server. It is a
+native Rust desktop app (Windows and Linux) that runs in the background with a
+system tray icon; open it from the tray to chat. There is no browser UI and no
+Docker container.
 
-## Run locally
+Current state: text chat with streaming replies from an OpenAI-compatible
+chat completions API. Voice, MCP tools, Home Assistant and AT Protocol are not
+connected yet.
 
-Requires Node.js 22.9 or later.
+## Layout
 
-1. Copy `.env.example` to `.env`.
-2. Set `OPENAI_API_KEY` and `ATOM_MODEL` for your provider. For a local
-   OpenAI-compatible endpoint, set `OPENAI_BASE_URL` and leave the key empty if
-   the endpoint does not require one.
-3. Run `npm start`.
-4. Open <http://127.0.0.1:8787>.
+- `crates/atom-core`: configuration, model client and agent loop. No UI code.
+  Front ends use `AgentHandle`, sending `Command`s and receiving `Event`s.
+- `crates/atom-app`: the `atom` binary. `tray.rs` is the tray icon;
+  `ui/` is the `egui` window and is meant to be reworked freely.
 
-The server binds to localhost by default. Keep it that way until authentication
-is implemented; changing `ATOM_HOST` to expose the UI to your network exposes
-the configured model endpoint to anyone who can reach it. Chat messages are
-forwarded to the configured model provider and are not persisted by ATom.
+## Run
 
-Run the test suite with `npm test`.
+Requires a recent stable Rust toolchain. On Linux, install the GTK 3 and
+Ayatana AppIndicator development packages first (for Debian/Ubuntu:
+`libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libxkbcommon-dev`).
+
+```
+cargo run -p atom-app            # starts hidden in the tray
+cargo run -p atom-app -- --show  # also opens the window
+```
+
+Closing the window hides it; use the tray menu's Quit to exit.
+
+## Configuration
+
+On first run ATom writes `config.toml` in your user config directory
+(`~/.config/atom/` on Linux, `%APPDATA%\atom\config\` on Windows) with
+`base_url`, `api_key`, `model` and `system_prompt`. The environment variables
+`OPENAI_BASE_URL`, `OPENAI_API_KEY` and `ATOM_MODEL` override the file. Leave
+`api_key` empty for local endpoints that need none. Chat messages are sent to
+the configured provider and are not persisted.
+
+Run the tests with `cargo test`.
