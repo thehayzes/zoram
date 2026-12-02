@@ -1,0 +1,27 @@
+mod tray;
+mod ui;
+
+use atom_core::Config;
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let config = Config::load().unwrap_or_else(|error| {
+        eprintln!("atom: {error:#}; using default settings");
+        Config::default()
+    });
+    // ATom normally starts hidden in the tray; `--show` opens the window immediately.
+    let show = std::env::args().any(|arg| arg == "--show");
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("ATom")
+        .with_inner_size([480.0, 640.0])
+        .with_min_inner_size([320.0, 400.0])
+        .with_visible(show)
+        .with_taskbar(false);
+
+    eframe::run_native(
+        "ATom",
+        eframe::NativeOptions { viewport, ..Default::default() },
+        Box::new(move |cc| Ok(Box::new(ui::AtomApp::new(cc, config)))),
+    )
+}
