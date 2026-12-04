@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ATom
+Comment=Always-on personal AI agent
+Exec=atom
+Icon=atom
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true

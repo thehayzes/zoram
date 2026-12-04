@@ -1,0 +1,36 @@
+; Built in CI: iscc /DAppVersion=1.2.3 packaging\windows\atom.iss
+#ifndef AppVersion
+  #define AppVersion "0.0.0"
+#endif
+
+[Setup]
+AppId={{6F0E5C1A-3B7D-4C55-9A52-A70D3E1B7C01}
+AppName=ATom
+AppVersion={#AppVersion}
+AppPublisher=ATom
+DefaultDirName={autopf}\ATom
+DefaultGroupName=ATom
+UninstallDisplayIcon={app}\atom.exe
+OutputDir=..\..\dist
+OutputBaseFilename=ATom-{#AppVersion}-windows-setup
+SetupIconFile=..\..\crates\atom-app\assets\icon.ico
+Compression=lzma2
+SolidCompression=yes
+PrivilegesRequired=lowest
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+
+[Tasks]
+Name: "autostart"; Description: "Start ATom automatically when I sign in"; Flags: checkedonce
+
+[Files]
+Source: "..\..\target\release\atom.exe"; DestDir: "{app}"; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\ATom"; Filename: "{app}\atom.exe"; Parameters: "--show"
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ATom"; ValueData: """{app}\atom.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+
+[Run]
+Filename: "{app}\atom.exe"; Description: "Start ATom now"; Flags: nowait postinstall skipifsilent

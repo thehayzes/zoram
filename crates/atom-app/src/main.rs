@@ -1,3 +1,6 @@
+// Release builds on Windows must not open a console window.
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+
 mod tray;
 mod ui;
 
