@@ -39,3 +39,18 @@ On first run ATom writes `config.toml` in your user config directory
 the configured provider and are not persisted.
 
 Run the tests with `cargo test`.
+
+## Releasing
+
+Push a version tag to build installers and publish a GitHub Release:
+
+```
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The `Release` workflow builds a Windows installer (`ATom-<version>-windows-setup.exe`,
+Inno Setup, with an option to start at sign-in) and a Linux `.deb` (installs an
+XDG autostart entry so ATom starts in the tray at login) and attaches both to
+the release. The `CI` workflow runs `cargo test` on Linux and Windows for every
+pull request. To build locally, use `cargo build --release -p atom-app`, or
+`cargo deb -p atom-app` for the `.deb`.
