@@ -1,0 +1,163 @@
+//! The user's integrations (Home Assistant, MCP servers) and where they are stored.
+
+use anyhow::{Context, Result};
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Integration {
+    pub id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+    #[serde(flatten)]
+    pub kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Kind {
+    HomeAssistant {
+        url: String,
+        /// Long-lived access token.
+        #[serde(default)]
+        token: String,
+    },
+    /// An MCP server that ATom launches and talks to over stdio.
+    McpStdio {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+    },
+    /// A remote MCP server (streamable HTTP).
+    McpHttp {
+        url: String,
+        /// Optional bearer token.
+        #[serde(default)]
+        token: String,
+    },
+}
+
+impl Integration {
+    pub fn new(name: impl Into<String>, kind: Kind) -> Self {
+        Self { id: Uuid::new_v4(), name: name.into(), enabled: true, kind }
+    }
+
+    pub fn kind_label(&self) -> &'static str {
+        match self.kind {
+            Kind::HomeAssistant { .. } => "Home Assistant",
+            Kind::McpStdio { .. } => "MCP (local command)",
+            Kind::McpHttp { .. } => "MCP (remote URL)",
+        }
+    }
+
+    /// Checks the fields a user can get wrong, returning a message to show them.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("Give the integration a name.".into());
+        }
+        match &self.kind {
+            Kind::HomeAssistant { url, token } => {
+                if url.trim().is_empty() {
+                    return Err("Enter your Home Assistant URL.".into());
+                }
+                if token.trim().is_empty() {
+                    return Err("Enter a long-lived access token.".into());
+                }
+            }
+            Kind::McpStdio { command, .. } => {
+                if command.trim().is_empty() {
+                    return Err("Enter the command that starts the MCP server.".into());
+                }
+            }
+            Kind::McpHttp { url, .. } => {
+                if url.trim().is_empty() {
+                    return Err("Enter the MCP server URL.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn path() -> Option<PathBuf> {
+    ProjectDirs::from("", "", "atom").map(|d| d.config_dir().join("integrations.json"))
+}
+
+pub fn load() -> Result<Vec<Integration>> {
+    let Some(path) = path().filter(|p| p.exists()) else {
+        return Ok(Vec::new());
+    };
+    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| {
+        // Keep the unreadable file so saving a new list does not destroy it.
+        let backup = path.with_extension("json.bak");
+        let _ = std::fs::rename(&path, &backup);
+        anyhow::anyhow!("{} is invalid ({error}); it was moved to {}", path.display(), backup.display())
+    })
+}
+
+pub fn save(integrations: &[Integration]) -> Result<()> {
+    let path = path().context("no config directory available")?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&path, serde_json::to_string_pretty(integrations)?)
+        .with_context(|| format!("writing {}", path.display()))?;
+    // The file holds access tokens.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Disabled,
+    Connecting,
+    Connected { tools: usize },
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IntegrationStatus {
+    pub id: Uuid,
+    pub state: State,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_round_trip_keeps_kind() {
+        let list = vec![
+            Integration::new("Home", Kind::HomeAssistant { url: "http://ha:8123".into(), token: "t".into() }),
+            Integration::new(
+                "Files",
+                Kind::McpStdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "server".into()],
+                    env: BTreeMap::from([("KEY".to_string(), "v".to_string())]),
+                },
+            ),
+            Integration::new("Remote", Kind::McpHttp { url: "https://x/mcp".into(), token: String::new() }),
+        ];
+        let back: Vec<Integration> = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
+        assert_eq!(back, list);
+    }
+
+    #[test]
+    fn validation_catches_missing_fields() {
+        let ha = Integration::new("Home", Kind::HomeAssistant { url: "http://ha".into(), token: " ".into() });
+        assert!(ha.validate().is_err());
+        let stdio = Integration::new("", Kind::McpStdio { command: "x".into(), args: vec![], env: Default::default() });
+        assert!(stdio.validate().is_err());
+    }
+}

@@ -2,33 +2,47 @@
 //! without touching the tray or the core.
 
 mod chat;
+mod integrations;
 mod theme;
 
 use crate::tray::{self, Tray};
-use atom_core::{AgentHandle, Command, Config, Event, Role};
+use atom_core::{AgentHandle, Command, Config, Event, Integration, Role, State};
 use eframe::egui;
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use uuid::Uuid;
 
 pub struct ChatMessage {
     pub role: Role,
     pub text: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Chat,
+    Integrations,
+}
+
 pub struct AtomApp {
     agent: AgentHandle,
     _tray: Tray,
+    view: View,
     messages: Vec<ChatMessage>,
     input: String,
     busy: bool,
     error: Option<String>,
+    integrations: Vec<Integration>,
+    statuses: HashMap<Uuid, State>,
+    editor: Option<integrations::Editor>,
+    confirm_delete: Option<Uuid>,
 }
 
 impl AtomApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, config: Config) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, config: Config, integrations: Vec<Integration>) -> Self {
         theme::apply(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
-        let agent = atom_core::spawn(config, {
+        let agent = atom_core::spawn(config, integrations.clone(), {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
@@ -36,10 +50,15 @@ impl AtomApp {
         Self {
             agent,
             _tray: tray::start(ctx),
+            view: View::Chat,
             messages: Vec::new(),
             input: String::new(),
             busy: false,
             error: None,
+            integrations,
+            statuses: HashMap::new(),
+            editor: None,
+            confirm_delete: None,
         }
     }
 
@@ -50,6 +69,9 @@ impl AtomApp {
                     Some(last) if last.role == Role::Assistant && self.busy => last.text.push_str(&delta),
                     _ => self.messages.push(ChatMessage { role: Role::Assistant, text: delta }),
                 },
+                Event::ToolCall(name) => {
+                    self.messages.push(ChatMessage { role: Role::Tool, text: format!("Using {name}…") });
+                }
                 Event::Done => self.busy = false,
                 Event::Error(message) => {
                     self.busy = false;
@@ -59,6 +81,9 @@ impl AtomApp {
                     self.messages.clear();
                     self.busy = false;
                     self.error = None;
+                }
+                Event::Integrations(statuses) => {
+                    self.statuses = statuses.into_iter().map(|s| (s.id, s.state)).collect();
                 }
             }
         }
@@ -76,12 +101,38 @@ impl AtomApp {
         self.agent.send(Command::Send(text));
     }
 
+    /// Saves and reconnects after any change to the integration list.
+    fn apply_integrations(&mut self) {
+        self.agent.send(Command::SetIntegrations(self.integrations.clone()));
+    }
+
     /// Closing the window hides it; only the tray's Quit exits.
     fn handle_close(&self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !tray::QUITTING.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("top_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading("ATom");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = match self.view {
+                        View::Chat => "Integrations",
+                        View::Integrations => "← Back to chat",
+                    };
+                    if ui.button(label).clicked() {
+                        self.view = if self.view == View::Chat { View::Integrations } else { View::Chat };
+                        self.editor = None;
+                        self.confirm_delete = None;
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        });
     }
 }
 
@@ -90,6 +141,10 @@ impl eframe::App for AtomApp {
         let ctx = ui.ctx().clone();
         self.handle_close(&ctx);
         self.drain_events();
-        chat::show(ui, self);
+        self.top_bar(ui);
+        match self.view {
+            View::Chat => chat::show(ui, self),
+            View::Integrations => integrations::show(ui, self),
+        }
     }
 }

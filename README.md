@@ -6,8 +6,8 @@ system tray icon; open it from the tray to chat. There is no browser UI and no
 Docker container.
 
 Current state: text chat with streaming replies from an OpenAI-compatible
-chat completions API. Voice, MCP tools, Home Assistant and AT Protocol are not
-connected yet.
+chat completions API, plus Home Assistant and MCP integrations whose tools the
+model can call. Voice and AT Protocol are not connected yet.
 
 ## Layout
 
@@ -28,6 +28,24 @@ cargo run -p atom-app -- --show  # also opens the window
 ```
 
 Closing the window hides it; use the tray menu's Quit to exit.
+
+## Integrations
+
+Click **Integrations** at the top of the window to add, edit, disable or
+delete integrations; changes are saved and reconnected immediately, and each
+one shows its connection status and tool count.
+
+- **Home Assistant:** enter your URL and a long-lived access token (HA profile
+  → Security). ATom can list entities, read states and call services.
+- **MCP server (local command):** a command ATom starts and talks to over
+  stdio, e.g. `npx -y @modelcontextprotocol/server-filesystem /path`, with
+  optional `KEY=value` environment lines.
+- **MCP server (remote URL):** a streamable-HTTP MCP endpoint with an optional
+  bearer token.
+
+Integrations are stored in `integrations.json` next to `config.toml` (mode
+0600 on Linux, since it holds tokens). Tool names the model sees are prefixed
+with the integration name.
 
 ## Configuration
 

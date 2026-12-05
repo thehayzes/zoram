@@ -12,6 +12,10 @@ fn main() -> eframe::Result {
         eprintln!("atom: {error:#}; using default settings");
         Config::default()
     });
+    let integrations = atom_core::integrations::load().unwrap_or_else(|error| {
+        eprintln!("atom: {error:#}");
+        Vec::new()
+    });
     // ATom normally starts hidden in the tray; `--show` opens the window immediately.
     let show = std::env::args().any(|arg| arg == "--show");
 
@@ -25,6 +29,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ATom",
         eframe::NativeOptions { viewport, ..Default::default() },
-        Box::new(move |cc| Ok(Box::new(ui::AtomApp::new(cc, config)))),
+        Box::new(move |cc| Ok(Box::new(ui::AtomApp::new(cc, config, integrations)))),
     )
 }

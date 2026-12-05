@@ -43,7 +43,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
             for message in &app.messages {
                 bubble(ui, message.role, &message.text);
             }
-            if app.busy && app.messages.last().is_none_or(|m| m.role == Role::User) {
+            if app.busy && app.messages.last().is_none_or(|m| m.role != Role::Assistant) {
                 ui.weak("…");
             }
         });
@@ -51,6 +51,10 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
 }
 
 fn bubble(ui: &mut egui::Ui, role: Role, text: &str) {
+    if role == Role::Tool {
+        ui.weak(text);
+        return;
+    }
     let (fill, layout) = match role {
         Role::User => (theme::USER_BUBBLE, egui::Layout::right_to_left(egui::Align::TOP)),
         _ => (theme::ASSISTANT_BUBBLE, egui::Layout::left_to_right(egui::Align::TOP)),

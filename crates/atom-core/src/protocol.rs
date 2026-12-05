@@ -1,3 +1,4 @@
+use crate::integrations::{Integration, IntegrationStatus};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -6,17 +7,50 @@ pub enum Role {
     System,
     User,
     Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionCall {
+    pub name: String,
+    /// JSON-encoded arguments, exactly as the model produced them.
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type", default = "function_type")]
+    pub kind: String,
+    pub function: FunctionCall,
+}
+
+fn function_type() -> String {
+    "function".into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 impl Message {
     pub fn new(role: Role, content: impl Into<String>) -> Self {
-        Self { role, content: content.into() }
+        Self { role, content: content.into(), tool_calls: Vec::new(), tool_call_id: None }
+    }
+
+    pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: Role::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(call_id.into()),
+        }
     }
 }
 
@@ -28,6 +62,8 @@ pub enum Command {
     Cancel,
     /// Forget the conversation.
     Clear,
+    /// Replace the full list of integrations: saves it and reconnects them.
+    SetIntegrations(Vec<Integration>),
 }
 
 /// Updates from the agent to a front end.
@@ -35,8 +71,12 @@ pub enum Command {
 pub enum Event {
     /// A chunk of the assistant reply.
     Delta(String),
+    /// The model is running a tool (display name).
+    ToolCall(String),
     /// The reply finished or was cancelled.
     Done,
     Error(String),
     Cleared,
+    /// Connection state of every integration.
+    Integrations(Vec<IntegrationStatus>),
 }

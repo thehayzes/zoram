@@ -1,11 +1,18 @@
+use crate::integrations::{self, Integration, IntegrationStatus, State};
+use crate::tools::{self, Tools};
 use crate::{llm, Command, Config, Event, Message, Role};
-use futures_util::{Stream, StreamExt};
+use futures_util::StreamExt;
+use std::future::Future;
 use std::pin::Pin;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::task::JoinHandle;
 
-type Wake = Box<dyn Fn() + Send + Sync>;
-type ReplyStream = Pin<Box<dyn Stream<Item = anyhow::Result<String>> + Send>>;
+/// Upper bound on model→tool→model round trips for a single user message.
+const MAX_STEPS: usize = 10;
+
+type History = Arc<Mutex<Vec<Message>>>;
+type Turn = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A front end's connection to the agent running on its own thread.
 pub struct AgentHandle {
@@ -26,10 +33,14 @@ impl AgentHandle {
 
 /// Starts the agent on a dedicated thread with its own Tokio runtime.
 /// `wake` is called after every event so a UI can repaint.
-pub fn spawn(config: Config, wake: impl Fn() + Send + Sync + 'static) -> AgentHandle {
+pub fn spawn(
+    config: Config,
+    integrations: Vec<Integration>,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> AgentHandle {
     let (command_tx, command_rx) = unbounded_channel();
     let (event_tx, event_rx) = mpsc::channel();
-    let wake: Wake = Box::new(wake);
+    let emitter = Emitter { events: event_tx, wake: Arc::new(wake) };
 
     std::thread::Builder::new()
         .name("atom-agent".into())
@@ -38,93 +49,124 @@ pub fn spawn(config: Config, wake: impl Fn() + Send + Sync + 'static) -> AgentHa
                 .enable_all()
                 .build()
                 .expect("failed to start the async runtime");
-            runtime.block_on(run(config, command_rx, event_tx, wake));
+            runtime.block_on(run(config, integrations, command_rx, emitter));
         })
         .expect("failed to start the agent thread");
 
     AgentHandle { commands: command_tx, events: event_rx }
 }
 
-struct Agent {
-    config: Config,
-    client: reqwest::Client,
-    history: Vec<Message>,
-    stream: Option<ReplyStream>,
-    partial: String,
+#[derive(Clone)]
+struct Emitter {
     events: mpsc::Sender<Event>,
-    wake: Wake,
+    wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-impl Agent {
+impl Emitter {
     fn emit(&self, event: Event) {
         let _ = self.events.send(event);
         (self.wake)();
     }
+}
 
-    fn start_reply(&mut self, text: String) {
-        self.finish_reply(false);
-        self.history.push(Message::new(Role::User, text));
-        let mut messages = vec![Message::new(Role::System, self.config.system_prompt.clone())];
-        messages.extend(self.history.iter().cloned());
-        self.stream = Some(Box::pin(llm::stream_chat(self.client.clone(), &self.config, messages)));
+struct Agent {
+    config: Config,
+    client: reqwest::Client,
+    history: History,
+    tools: Arc<Tools>,
+    turn: Option<Turn>,
+    connecting: Option<JoinHandle<()>>,
+    integrations: Vec<Integration>,
+    emitter: Emitter,
+    connected: UnboundedSender<(Tools, Vec<IntegrationStatus>)>,
+}
+
+impl Agent {
+    fn start_turn(&mut self, text: String) {
+        self.end_turn();
+        self.history.lock().unwrap().push(Message::new(Role::User, text));
+        self.turn = Some(Box::pin(run_turn(
+            self.client.clone(),
+            self.config.clone(),
+            self.history.clone(),
+            self.tools.clone(),
+            self.emitter.clone(),
+        )));
     }
 
-    /// Ends the current reply, keeping any received text in the history.
-    fn finish_reply(&mut self, notify: bool) {
-        if self.stream.take().is_none() {
-            return;
-        }
-        let text = std::mem::take(&mut self.partial);
-        if !text.is_empty() {
-            self.history.push(Message::new(Role::Assistant, text));
-        }
-        if notify {
-            self.emit(Event::Done);
-        }
+    /// Drops the running turn (cancelling any request or tool call) and repairs the history.
+    fn end_turn(&mut self) -> bool {
+        let was_running = self.turn.take().is_some();
+        sanitize(&mut self.history.lock().unwrap());
+        was_running
     }
 
-    fn on_chunk(&mut self, chunk: Option<anyhow::Result<String>>) {
-        match chunk {
-            Some(Ok(delta)) => {
-                self.partial.push_str(&delta);
-                self.emit(Event::Delta(delta));
-            }
-            Some(Err(error)) => {
-                self.finish_reply(false);
-                self.emit(Event::Error(format!("{error:#}")));
-            }
-            None => self.finish_reply(true),
+    fn set_integrations(&mut self, integrations: Vec<Integration>) {
+        if let Err(error) = integrations::save(&integrations) {
+            self.emitter.emit(Event::Error(format!("Could not save integrations: {error:#}")));
         }
+        self.integrations = integrations;
+        self.reconnect();
+    }
+
+    fn reconnect(&mut self) {
+        if let Some(previous) = self.connecting.take() {
+            previous.abort();
+        }
+        let pending = self
+            .integrations
+            .iter()
+            .map(|i| IntegrationStatus {
+                id: i.id,
+                state: if i.enabled { State::Connecting } else { State::Disabled },
+            })
+            .collect();
+        self.emitter.emit(Event::Integrations(pending));
+
+        let list = self.integrations.clone();
+        let done = self.connected.clone();
+        self.connecting = Some(tokio::spawn(async move {
+            let _ = done.send(tools::connect(&list).await);
+        }));
     }
 
     fn on_command(&mut self, command: Command) {
         match command {
-            Command::Send(text) => self.start_reply(text),
-            Command::Cancel => self.finish_reply(true),
-            Command::Clear => {
-                self.finish_reply(false);
-                self.history.clear();
-                self.emit(Event::Cleared);
+            Command::Send(text) => self.start_turn(text),
+            Command::Cancel => {
+                if self.end_turn() {
+                    self.emitter.emit(Event::Done);
+                }
             }
+            Command::Clear => {
+                self.end_turn();
+                self.history.lock().unwrap().clear();
+                self.emitter.emit(Event::Cleared);
+            }
+            Command::SetIntegrations(list) => self.set_integrations(list),
         }
     }
 }
 
 async fn run(
     config: Config,
+    integrations: Vec<Integration>,
     mut commands: UnboundedReceiver<Command>,
-    events: mpsc::Sender<Event>,
-    wake: Wake,
+    emitter: Emitter,
 ) {
+    let (connected_tx, mut connected_rx) = unbounded_channel();
     let mut agent = Agent {
         config,
         client: reqwest::Client::new(),
-        history: Vec::new(),
-        stream: None,
-        partial: String::new(),
-        events,
-        wake,
+        history: Arc::default(),
+        tools: Arc::default(),
+        turn: None,
+        connecting: None,
+        integrations,
+        emitter,
+        connected: connected_tx,
     };
+    agent.reconnect();
 
     loop {
         tokio::select! {
@@ -132,9 +174,113 @@ async fn run(
                 Some(command) => agent.on_command(command),
                 None => break,
             },
-            chunk = async { agent.stream.as_mut().unwrap().next().await }, if agent.stream.is_some() => {
-                agent.on_chunk(chunk);
+            Some((tools, statuses)) = connected_rx.recv() => {
+                agent.tools = Arc::new(tools);
+                agent.emitter.emit(Event::Integrations(statuses));
+            }
+            () = async { agent.turn.as_mut().unwrap().as_mut().await }, if agent.turn.is_some() => {
+                agent.end_turn();
             }
         }
+    }
+}
+
+/// One user message: stream the reply, run any requested tools, and repeat
+/// until the model answers without asking for tools.
+async fn run_turn(client: reqwest::Client, config: Config, history: History, tools: Arc<Tools>, emitter: Emitter) {
+    for _ in 0..MAX_STEPS {
+        let messages = {
+            let mut history = history.lock().unwrap();
+            let mut messages = vec![Message::new(Role::System, config.system_prompt.clone())];
+            messages.extend(history.iter().cloned());
+            history.push(Message::new(Role::Assistant, ""));
+            messages
+        };
+
+        let mut calls = Vec::new();
+        let mut stream = Box::pin(llm::stream_chat(client.clone(), &config, messages, tools.specs()));
+        while let Some(chunk) = stream.next().await {
+            match chunk {
+                Ok(llm::Chunk::Text(text)) => {
+                    if let Some(last) = history.lock().unwrap().last_mut() {
+                        last.content.push_str(&text);
+                    }
+                    emitter.emit(Event::Delta(text));
+                }
+                Ok(llm::Chunk::ToolCalls(requested)) => calls = requested,
+                Err(error) => {
+                    emitter.emit(Event::Error(format!("{error:#}")));
+                    return;
+                }
+            }
+        }
+
+        if calls.is_empty() {
+            emitter.emit(Event::Done);
+            return;
+        }
+
+        if let Some(last) = history.lock().unwrap().last_mut() {
+            last.tool_calls = calls.clone();
+        }
+        for call in calls {
+            emitter.emit(Event::ToolCall(tools.display_name(&call.function.name)));
+            let output = tools.call(&call.function.name, &call.function.arguments).await;
+            history.lock().unwrap().push(Message::tool_result(call.id, output));
+        }
+    }
+    emitter.emit(Event::Error(format!("Stopped after {MAX_STEPS} tool steps without a final answer.")));
+}
+
+/// Removes a half-finished reply so the history stays valid for the next request:
+/// an empty assistant message, or tool calls that never got all their results.
+fn sanitize(history: &mut Vec<Message>) {
+    if let Some(i) = history.iter().rposition(|m| m.role == Role::Assistant && !m.tool_calls.is_empty()) {
+        let answered = history[i + 1..].iter().filter(|m| m.role == Role::Tool).count();
+        if answered < history[i].tool_calls.len() {
+            history.truncate(i);
+        }
+    }
+    if matches!(history.last(), Some(m) if m.role == Role::Assistant && m.content.is_empty() && m.tool_calls.is_empty()) {
+        history.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{FunctionCall, ToolCall};
+
+    fn assistant_with_call() -> Message {
+        let mut m = Message::new(Role::Assistant, "");
+        m.tool_calls = vec![ToolCall {
+            id: "1".into(),
+            kind: "function".into(),
+            function: FunctionCall { name: "x".into(), arguments: "{}".into() },
+        }];
+        m
+    }
+
+    #[test]
+    fn drops_unanswered_tool_calls_and_empty_replies() {
+        let mut history = vec![Message::new(Role::User, "hi"), assistant_with_call()];
+        sanitize(&mut history);
+        assert_eq!(history.len(), 1);
+
+        let mut history = vec![Message::new(Role::User, "hi"), Message::new(Role::Assistant, "")];
+        sanitize(&mut history);
+        assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn keeps_complete_tool_exchanges_and_partial_text() {
+        let mut history = vec![
+            Message::new(Role::User, "hi"),
+            assistant_with_call(),
+            Message::tool_result("1", "ok"),
+            Message::new(Role::Assistant, "partial"),
+        ];
+        sanitize(&mut history);
+        assert_eq!(history.len(), 4);
     }
 }

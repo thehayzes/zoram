@@ -13,6 +13,7 @@ atom-core = { path = "../atom-core" }
 anyhow.workspace = true
 eframe = "0.38"
 tray-icon = "0.21"
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
