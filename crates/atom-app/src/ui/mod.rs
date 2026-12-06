@@ -35,6 +35,8 @@ pub struct AtomApp {
     statuses: HashMap<Uuid, State>,
     editor: Option<integrations::Editor>,
     confirm_delete: Option<Uuid>,
+    /// An action the model wants to take, waiting for the user to allow or deny it.
+    approval: Option<String>,
 }
 
 impl AtomApp {
@@ -59,10 +61,11 @@ impl AtomApp {
             statuses: HashMap::new(),
             editor: None,
             confirm_delete: None,
+            approval: None,
         }
     }
 
-    fn drain_events(&mut self) {
+    fn drain_events(&mut self, ctx: &egui::Context) {
         while let Some(event) = self.agent.try_recv() {
             match event {
                 Event::Delta(delta) => match self.messages.last_mut() {
@@ -72,14 +75,26 @@ impl AtomApp {
                 Event::ToolCall(name) => {
                     self.messages.push(ChatMessage { role: Role::Tool, text: format!("Using {name}…") });
                 }
-                Event::Done => self.busy = false,
+                Event::Done => {
+                    self.busy = false;
+                    self.approval = None;
+                }
+                Event::Approval(prompt) => {
+                    self.approval = Some(prompt);
+                    self.view = View::Chat;
+                    // The window may be hidden in the tray; the user has to see this.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
                 Event::Error(message) => {
                     self.busy = false;
+                    self.approval = None;
                     self.error = Some(message);
                 }
                 Event::Cleared => {
                     self.messages.clear();
                     self.busy = false;
+                    self.approval = None;
                     self.error = None;
                 }
                 Event::Integrations(statuses) => {
@@ -140,7 +155,7 @@ impl eframe::App for AtomApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_close(&ctx);
-        self.drain_events();
+        self.drain_events(&ctx);
         self.top_bar(ui);
         match self.view {
             View::Chat => chat::show(ui, self),

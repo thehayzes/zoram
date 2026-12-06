@@ -6,12 +6,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 /// Upper bound on model→tool→model round trips for a single user message.
 const MAX_STEPS: usize = 10;
 
+/// Screenshots kept in the conversation sent to the model; older ones are dropped.
+const MAX_IMAGES: usize = 2;
+
 type History = Arc<Mutex<Vec<Message>>>;
+/// Answer channel for the approval request the current turn is waiting on.
+type Approval = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
 type Turn = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A front end's connection to the agent running on its own thread.
@@ -73,6 +79,7 @@ struct Agent {
     config: Config,
     client: reqwest::Client,
     history: History,
+    approval: Approval,
     tools: Arc<Tools>,
     turn: Option<Turn>,
     connecting: Option<JoinHandle<()>>,
@@ -89,6 +96,7 @@ impl Agent {
             self.client.clone(),
             self.config.clone(),
             self.history.clone(),
+            self.approval.clone(),
             self.tools.clone(),
             self.emitter.clone(),
         )));
@@ -97,6 +105,7 @@ impl Agent {
     /// Drops the running turn (cancelling any request or tool call) and repairs the history.
     fn end_turn(&mut self) -> bool {
         let was_running = self.turn.take().is_some();
+        self.approval.lock().unwrap().take();
         sanitize(&mut self.history.lock().unwrap());
         was_running
     }
@@ -144,6 +153,11 @@ impl Agent {
                 self.emitter.emit(Event::Cleared);
             }
             Command::SetIntegrations(list) => self.set_integrations(list),
+            Command::Approve(allowed) => {
+                if let Some(answer) = self.approval.lock().unwrap().take() {
+                    let _ = answer.send(allowed);
+                }
+            }
         }
     }
 }
@@ -159,6 +173,7 @@ async fn run(
         config,
         client: reqwest::Client::new(),
         history: Arc::default(),
+        approval: Arc::default(),
         tools: Arc::default(),
         turn: None,
         connecting: None,
@@ -187,7 +202,14 @@ async fn run(
 
 /// One user message: stream the reply, run any requested tools, and repeat
 /// until the model answers without asking for tools.
-async fn run_turn(client: reqwest::Client, config: Config, history: History, tools: Arc<Tools>, emitter: Emitter) {
+async fn run_turn(
+    client: reqwest::Client,
+    config: Config,
+    history: History,
+    approval: Approval,
+    tools: Arc<Tools>,
+    emitter: Emitter,
+) {
     for _ in 0..MAX_STEPS {
         let messages = {
             let mut history = history.lock().unwrap();
@@ -223,13 +245,50 @@ async fn run_turn(client: reqwest::Client, config: Config, history: History, too
         if let Some(last) = history.lock().unwrap().last_mut() {
             last.tool_calls = calls.clone();
         }
+        // Tool messages cannot carry images, so they follow as one user message.
+        let mut images = Vec::new();
         for call in calls {
-            emitter.emit(Event::ToolCall(tools.display_name(&call.function.name)));
-            let output = tools.call(&call.function.name, &call.function.arguments).await;
-            history.lock().unwrap().push(Message::tool_result(call.id, output));
+            let name = &call.function.name;
+            let allowed = match tools.approval_prompt(name, &call.function.arguments) {
+                Some(prompt) => {
+                    let (answer, response) = oneshot::channel();
+                    *approval.lock().unwrap() = Some(answer);
+                    emitter.emit(Event::Approval(prompt));
+                    response.await.unwrap_or(false)
+                }
+                None => true,
+            };
+            let text = if allowed {
+                emitter.emit(Event::ToolCall(tools.display_name(name)));
+                let output = tools.call(name, &call.function.arguments).await;
+                images.extend(output.images);
+                output.text
+            } else {
+                "The user denied this action. Do not retry it; ask what they would like instead.".into()
+            };
+            history.lock().unwrap().push(Message::tool_result(call.id, text));
+        }
+        if !images.is_empty() {
+            let mut message = Message::new(Role::User, "(Image output from the tool call above. This is not a message from the user.)");
+            message.images = images;
+            let mut history = history.lock().unwrap();
+            history.push(message);
+            trim_images(&mut history);
         }
     }
     emitter.emit(Event::Error(format!("Stopped after {MAX_STEPS} tool steps without a final answer.")));
+}
+
+/// Keeps only the newest few screenshots so requests do not grow without bound.
+fn trim_images(history: &mut [Message]) {
+    let mut kept = 0;
+    for message in history.iter_mut().rev().filter(|m| !m.images.is_empty()) {
+        kept += 1;
+        if kept > MAX_IMAGES {
+            message.images.clear();
+            message.content = "(older screenshot removed)".into();
+        }
+    }
 }
 
 /// Removes a half-finished reply so the history stays valid for the next request:
@@ -270,6 +329,19 @@ mod tests {
         let mut history = vec![Message::new(Role::User, "hi"), Message::new(Role::Assistant, "")];
         sanitize(&mut history);
         assert_eq!(history.len(), 1);
+    }
+
+    #[test]
+    fn keeps_only_the_newest_screenshots() {
+        let shot = || {
+            let mut m = Message::new(Role::User, "shot");
+            m.images = vec!["png".into()];
+            m
+        };
+        let mut history = vec![shot(), shot(), shot()];
+        trim_images(&mut history);
+        assert!(history[0].images.is_empty());
+        assert!(!history[1].images.is_empty() && !history[2].images.is_empty());
     }
 
     #[test]

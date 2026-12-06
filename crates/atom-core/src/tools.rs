@@ -2,14 +2,17 @@
 
 use crate::integrations::{Integration, IntegrationStatus, Kind, State};
 use futures_util::future::join_all;
+use futures_util::{FutureExt, TryFutureExt};
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+mod computer;
 mod home_assistant;
 
+use computer::Computer;
 use home_assistant::HomeAssistant;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -18,6 +21,20 @@ const MAX_RESULT_CHARS: usize = 8_000;
 const MAX_TOOL_NAME: usize = 64;
 
 type McpClient = Arc<RunningService<RoleClient, ()>>;
+
+/// What a tool returned: text for the model, plus any base64 PNG images
+/// (screenshots) it should be shown.
+#[derive(Debug, Default)]
+pub struct Output {
+    pub text: String,
+    pub images: Vec<String>,
+}
+
+impl Output {
+    fn text(text: impl Into<String>) -> Self {
+        Self { text: text.into(), images: Vec::new() }
+    }
+}
 
 struct ToolDef {
     name: String,
@@ -28,11 +45,14 @@ struct ToolDef {
 enum Backend {
     Mcp(McpClient),
     HomeAssistant(HomeAssistant),
+    Computer(Computer),
 }
 
 struct Route {
     backend: Arc<Backend>,
     tool: String,
+    /// The user must approve each call before it runs.
+    ask: bool,
 }
 
 /// Every tool available to the model, with the connections that serve them.
@@ -52,29 +72,44 @@ impl Tools {
         self.routes.get(exposed).map_or_else(|| exposed.to_owned(), |r| r.tool.clone())
     }
 
+    /// If this call needs the user's permission, a description of what it would do.
+    pub fn approval_prompt(&self, exposed: &str, arguments: &str) -> Option<String> {
+        let route = self.routes.get(exposed).filter(|r| r.ask)?;
+        match route.backend.as_ref() {
+            Backend::Computer(_) if Computer::needs_approval(&route.tool) => {
+                let args = serde_json::from_str(arguments).unwrap_or(Value::Null);
+                Some(Computer::describe(&route.tool, &args))
+            }
+            _ => None,
+        }
+    }
+
     /// Runs a tool. Failures are returned as text so the model can react to them.
-    pub async fn call(&self, exposed: &str, arguments: &str) -> String {
+    pub async fn call(&self, exposed: &str, arguments: &str) -> Output {
         let Some(route) = self.routes.get(exposed) else {
-            return format!("Error: unknown tool `{exposed}`");
+            return Output::text(format!("Error: unknown tool `{exposed}`"));
         };
         let arguments = match serde_json::from_str::<Value>(arguments) {
             Ok(Value::Object(map)) => map,
             Ok(Value::Null) => Default::default(),
-            _ => return "Error: tool arguments were not a valid JSON object".into(),
+            _ => return Output::text("Error: tool arguments were not a valid JSON object"),
         };
 
-        let run = async {
-            match route.backend.as_ref() {
-                Backend::HomeAssistant(ha) => ha.call(&route.tool, arguments).await,
-                Backend::Mcp(client) => call_mcp(client, &route.tool, arguments).await,
+        let (limit, run) = match route.backend.as_ref() {
+            Backend::HomeAssistant(ha) => (CALL_TIMEOUT, ha.call(&route.tool, arguments).map_ok(Output::text).boxed()),
+            Backend::Mcp(client) => {
+                (CALL_TIMEOUT, call_mcp(client, &route.tool, arguments).map_ok(Output::text).boxed())
             }
+            Backend::Computer(computer) => (computer::CALL_TIMEOUT, computer.call(&route.tool, arguments).boxed()),
         };
-        let text = match tokio::time::timeout(CALL_TIMEOUT, run).await {
-            Ok(Ok(text)) => text,
-            Ok(Err(error)) => format!("Error: {error}"),
-            Err(_) => "Error: the tool timed out".into(),
-        };
-        truncate(text, MAX_RESULT_CHARS)
+        match tokio::time::timeout(limit, run).await {
+            Ok(Ok(mut output)) => {
+                output.text = truncate(output.text, MAX_RESULT_CHARS);
+                output
+            }
+            Ok(Err(error)) => Output::text(truncate(format!("Error: {error}"), MAX_RESULT_CHARS)),
+            Err(_) => Output::text("Error: the tool timed out"),
+        }
     }
 }
 
@@ -100,8 +135,9 @@ pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationSta
         if let Some((backend, defs)) = connected {
             let backend = Arc::new(backend);
             let prefix = sanitize(&integration.name);
+            let ask = matches!(integration.kind, Kind::Computer { confirm: true });
             for def in defs {
-                tools.add(&prefix, backend.clone(), def);
+                tools.add(&prefix, backend.clone(), def, ask);
             }
         }
     }
@@ -109,7 +145,7 @@ pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationSta
 }
 
 impl Tools {
-    fn add(&mut self, prefix: &str, backend: Arc<Backend>, def: ToolDef) {
+    fn add(&mut self, prefix: &str, backend: Arc<Backend>, def: ToolDef, ask: bool) {
         let base = truncate_name(&format!("{prefix}__{}", sanitize(&def.name)));
         let mut name = base.clone();
         let mut n = 2;
@@ -122,7 +158,7 @@ impl Tools {
             "type": "function",
             "function": { "name": name, "description": def.description, "parameters": def.schema },
         }));
-        self.routes.insert(name, Route { backend, tool: def.name });
+        self.routes.insert(name, Route { backend, tool: def.name, ask });
     }
 }
 
@@ -133,6 +169,7 @@ async fn connect_one(kind: &Kind) -> Result<(Backend, Vec<ToolDef>), String> {
             let defs = HomeAssistant::tools();
             Ok((Backend::HomeAssistant(ha), defs))
         }
+        Kind::Computer { .. } => Ok((Backend::Computer(Computer::default()), Computer::tools())),
         Kind::McpStdio { command, args, env } => {
             let client = mcp_stdio(command, args, env).await?;
             let defs = list_mcp_tools(&client).await?;
@@ -265,7 +302,7 @@ mod tests {
         let backend = Arc::new(Backend::HomeAssistant(HomeAssistant::new("http://ha", "t")));
         for _ in 0..3 {
             let def = ToolDef { name: "Do It".into(), description: String::new(), schema: json!({}) };
-            tools.add("home", backend.clone(), def);
+            tools.add("home", backend.clone(), def, false);
         }
         let mut names: Vec<_> = tools.routes.keys().cloned().collect();
         names.sort();

@@ -7,8 +7,11 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-stream.workspace = true
+base64 = "0.22"
 directories.workspace = true
+enigo = "0.6.1"
 futures-util.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 reqwest.workspace = true
 rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 serde.workspace = true
@@ -17,6 +20,12 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 uuid = { version = "1", features = ["v4", "serde"] }
+
+[target.'cfg(windows)'.dependencies]
+xcap = "0.9.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }

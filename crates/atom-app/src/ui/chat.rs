@@ -5,6 +5,23 @@ use eframe::egui;
 pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
     egui::Panel::bottom("input").show(ui, |ui| {
         ui.add_space(6.0);
+        if let Some(prompt) = app.approval.clone() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.colored_label(theme::WARN, "ATom wants to:");
+                ui.add(egui::Label::new(egui::RichText::new(prompt).monospace()).selectable(true));
+                ui.horizontal(|ui| {
+                    if ui.button("Allow").clicked() {
+                        app.approval = None;
+                        app.agent.send(Command::Approve(true));
+                    }
+                    if ui.button("Deny").clicked() {
+                        app.approval = None;
+                        app.agent.send(Command::Approve(false));
+                    }
+                });
+            });
+        }
         if let Some(error) = &app.error {
             ui.colored_label(theme::ERROR, error);
         }

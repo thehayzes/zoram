@@ -37,11 +37,15 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Base64 PNG images attached to the message. Sent to the model as
+    /// `image_url` parts, never stored in the serialized form of the message.
+    #[serde(skip)]
+    pub images: Vec<String>,
 }
 
 impl Message {
     pub fn new(role: Role, content: impl Into<String>) -> Self {
-        Self { role, content: content.into(), tool_calls: Vec::new(), tool_call_id: None }
+        Self { role, content: content.into(), tool_calls: Vec::new(), tool_call_id: None, images: Vec::new() }
     }
 
     pub fn tool_result(call_id: impl Into<String>, content: impl Into<String>) -> Self {
@@ -50,6 +54,7 @@ impl Message {
             content: content.into(),
             tool_calls: Vec::new(),
             tool_call_id: Some(call_id.into()),
+            images: Vec::new(),
         }
     }
 }
@@ -64,6 +69,8 @@ pub enum Command {
     Clear,
     /// Replace the full list of integrations: saves it and reconnects them.
     SetIntegrations(Vec<Integration>),
+    /// The user's answer to an [`Event::Approval`] request.
+    Approve(bool),
 }
 
 /// Updates from the agent to a front end.
@@ -79,4 +86,7 @@ pub enum Event {
     Cleared,
     /// Connection state of every integration.
     Integrations(Vec<IntegrationStatus>),
+    /// The model wants to do something that needs the user's permission
+    /// (text describing it). The turn waits for [`Command::Approve`].
+    Approval(String),
 }

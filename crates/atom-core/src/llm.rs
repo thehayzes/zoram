@@ -6,6 +6,19 @@ use futures_util::{Stream, StreamExt};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+/// A message in the API format; images become `image_url` content parts.
+fn wire_message(message: &Message) -> Value {
+    let mut value = serde_json::to_value(message).unwrap_or(Value::Null);
+    if !message.images.is_empty() {
+        let mut parts = vec![json!({ "type": "text", "text": message.content })];
+        parts.extend(message.images.iter().map(|png| {
+            json!({ "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{png}") } })
+        }));
+        value["content"] = Value::Array(parts);
+    }
+    value
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Chunk {
     Text(String),
@@ -22,7 +35,7 @@ pub fn stream_chat(
 ) -> impl Stream<Item = Result<Chunk>> {
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let api_key = config.api_key.clone();
-    let mut body = json!({ "model": config.model, "messages": messages, "stream": true });
+    let mut body = json!({ "model": config.model, "messages": messages.iter().map(wire_message).collect::<Vec<_>>(), "stream": true });
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools);
     }

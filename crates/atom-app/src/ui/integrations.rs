@@ -17,6 +17,7 @@ enum Fields {
     HomeAssistant { url: String, token: String },
     Stdio { command_line: String, env_text: String },
     Http { url: String, token: String },
+    Computer { confirm: bool },
 }
 
 impl Editor {
@@ -32,6 +33,7 @@ impl Editor {
                 env_text: env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"),
             },
             Kind::McpHttp { url, token } => Fields::Http { url: url.clone(), token: token.clone() },
+            Kind::Computer { confirm } => Fields::Computer { confirm: *confirm },
         };
         Self {
             id: Some(integration.id),
@@ -46,6 +48,7 @@ impl Editor {
         let kind = match &self.fields {
             Fields::HomeAssistant { url, token } => Kind::HomeAssistant { url: url.trim().into(), token: token.trim().into() },
             Fields::Http { url, token } => Kind::McpHttp { url: url.trim().into(), token: token.trim().into() },
+            Fields::Computer { confirm } => Kind::Computer { confirm: *confirm },
             Fields::Stdio { command_line, env_text } => {
                 let mut parts = split_command_line(command_line)?.into_iter();
                 let command = parts.next().unwrap_or_default();
@@ -87,12 +90,17 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             ui.menu_button("+ Add", |ui| {
                 let choices = [
                     ("Home Assistant", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
+                    ("Computer control", Fields::Computer { confirm: true }),
                     ("MCP server (local command)", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
                     ("MCP server (remote URL)", Fields::Http { url: String::new(), token: String::new() }),
                 ];
                 for (label, fields) in choices {
                     if ui.button(label).clicked() {
-                        let name = label.split(" (").next().unwrap_or(label);
+                        let name = if label == "Computer control" {
+                            "Computer"
+                        } else {
+                            label.split(" (").next().unwrap_or(label)
+                        };
                         app.editor = Some(Editor::blank(name, fields));
                         ui.close();
                     }
@@ -100,7 +108,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             });
         });
     });
-    ui.label("Connect ATom to Home Assistant and MCP servers. Their tools become available in chat.");
+    ui.label("Connect ATom to Home Assistant, MCP servers, or let it control this computer. Their tools become available in chat.");
     ui.separator();
 
     if app.integrations.is_empty() {
@@ -204,6 +212,17 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "Environment", |ui| {
                     ui.add(egui::TextEdit::multiline(env_text).hint_text("API_KEY=value (one per line)").desired_rows(3))
                 });
+            }
+            Fields::Computer { confirm } => {
+                ui.label("Lets ATom run shell commands, see the screen, move the mouse, click and type, as you.");
+                ui.colored_label(
+                    theme::WARN,
+                    "Only turn this on with a model you trust. Anything on screen is sent to the model.",
+                );
+                ui.add_space(4.0);
+                ui.checkbox(confirm, "Ask me before every action (recommended)");
+                ui.weak("Screenshots never need approval. On Linux this needs an X11 session; Wayland is not supported.");
+                ui.add_space(6.0);
             }
             Fields::Http { url, token } => {
                 field(ui, "URL", |ui| {

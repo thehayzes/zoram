@@ -40,6 +40,17 @@ pub enum Kind {
         #[serde(default)]
         token: String,
     },
+    /// Lets the model run commands and control this computer's screen,
+    /// mouse and keyboard.
+    Computer {
+        /// Ask the user before every action except taking a screenshot.
+        #[serde(default = "yes")]
+        confirm: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Integration {
@@ -52,6 +63,7 @@ impl Integration {
             Kind::HomeAssistant { .. } => "Home Assistant",
             Kind::McpStdio { .. } => "MCP (local command)",
             Kind::McpHttp { .. } => "MCP (remote URL)",
+            Kind::Computer { .. } => "Computer control",
         }
     }
 
@@ -79,6 +91,7 @@ impl Integration {
                     return Err("Enter the MCP server URL.".into());
                 }
             }
+            Kind::Computer { .. } => {}
         }
         Ok(())
     }
@@ -148,9 +161,17 @@ mod tests {
                 },
             ),
             Integration::new("Remote", Kind::McpHttp { url: "https://x/mcp".into(), token: String::new() }),
+            Integration::new("Computer", Kind::Computer { confirm: false }),
         ];
         let back: Vec<Integration> = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
         assert_eq!(back, list);
+    }
+
+    #[test]
+    fn computer_asks_for_confirmation_by_default() {
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"PC","enabled":true,"type":"computer"}"#;
+        let item: Integration = serde_json::from_str(json).unwrap();
+        assert_eq!(item.kind, Kind::Computer { confirm: true });
     }
 
     #[test]

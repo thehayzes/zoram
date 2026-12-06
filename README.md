@@ -42,6 +42,12 @@ one shows its connection status and tool count.
   optional `KEY=value` environment lines.
 - **MCP server (remote URL):** a streamable-HTTP MCP endpoint with an optional
   bearer token.
+- **Computer control:** lets ATom run shell commands, take screenshots (the
+  model sees them, so it needs a vision-capable model), move the mouse, click,
+  scroll, type and press shortcuts, as you. Off until you add it. By default
+  every action except a screenshot needs your approval in the chat window
+  (untick "Ask me before every action" to let it act freely). On Linux it
+  needs an X11 session; Wayland is not supported.
 
 Integrations are stored in `integrations.json` next to `config.toml` (mode
 0600 on Linux, since it holds tokens). Tool names the model sees are prefixed

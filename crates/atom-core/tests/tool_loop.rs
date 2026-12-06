@@ -106,6 +106,7 @@ fn model_tool_call_reaches_home_assistant() {
             Some(Event::Done) => done = true,
             Some(Event::Error(error)) => panic!("agent error: {error}"),
             Some(Event::Cleared) => {}
+            Some(Event::Approval(_)) => panic!("Home Assistant must not ask for approval"),
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -117,4 +118,83 @@ fn model_tool_call_reaches_home_assistant() {
     let calls = service_calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].contains(r#""entity_id":"light.kitchen""#), "unexpected body: {}", calls[0]);
+}
+
+/// A model that asks to run a shell command and then reports what it saw.
+async fn serve_command_model(listener: TcpListener) {
+    loop {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        tokio::spawn(async move {
+            let (_, body) = read_request(&mut socket).await;
+            let response = if body.contains(r#""role":"tool""#) {
+                let word = if body.contains("exit code: 0") {
+                    "ran"
+                } else if body.contains("denied") {
+                    "denied"
+                } else {
+                    "unknown"
+                };
+                sse(&[&format!(r#"{{"choices":[{{"delta":{{"content":"{word}"}}}}]}}"#)])
+            } else {
+                sse(&[
+                    r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer__run_command","arguments":"{\"command\":\"echo hi_from_atom\"}"}}]}}]}"#,
+                ])
+            };
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+    }
+}
+
+/// Runs one turn against `serve_command_model`, answering the approval prompt
+/// with `allow`. Returns the prompt text and the model's final reply.
+fn computer_turn(allow: bool) -> (String, String) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    runtime.spawn(serve_command_model(listener));
+
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+        api_key: String::new(),
+        model: "test".into(),
+        system_prompt: "test".into(),
+    };
+    let computer = Integration::new("Computer", Kind::Computer { confirm: true });
+    let agent = atom_core::spawn(config, vec![computer], || {});
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut prompt, mut reply, mut sent, mut done) = (String::new(), String::new(), false, false);
+    while Instant::now() < deadline && !done {
+        match agent.try_recv() {
+            Some(Event::Integrations(statuses)) => {
+                if !sent && statuses.iter().any(|s| matches!(s.state, State::Connected { .. })) {
+                    agent.send(Command::Send("say hi".into()));
+                    sent = true;
+                }
+            }
+            Some(Event::Approval(text)) => {
+                prompt = text;
+                agent.send(Command::Approve(allow));
+            }
+            Some(Event::Delta(text)) => reply.push_str(&text),
+            Some(Event::Done) => done = true,
+            Some(Event::Error(error)) => panic!("agent error: {error}"),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(done, "reply never finished");
+    (prompt, reply)
+}
+
+#[test]
+fn approved_command_runs_after_the_user_allows_it() {
+    let (prompt, reply) = computer_turn(true);
+    assert!(prompt.contains("echo hi_from_atom"), "{prompt}");
+    assert_eq!(reply, "ran");
+}
+
+#[test]
+fn denied_command_never_runs() {
+    let (_, reply) = computer_turn(false);
+    assert_eq!(reply, "denied");
 }
