@@ -37,6 +37,9 @@ pub struct AtomApp {
     confirm_delete: Option<Uuid>,
     /// An action the model wants to take, waiting for the user to allow or deny it.
     approval: Option<String>,
+    /// Version of a newer release that can be installed.
+    update: Option<String>,
+    updating: bool,
 }
 
 impl AtomApp {
@@ -62,6 +65,8 @@ impl AtomApp {
             editor: None,
             confirm_delete: None,
             approval: None,
+            update: None,
+            updating: false,
         }
     }
 
@@ -78,6 +83,17 @@ impl AtomApp {
                 Event::Done => {
                     self.busy = false;
                     self.approval = None;
+                }
+                Event::UpdateAvailable(version) => self.update = Some(version),
+                Event::Updating => self.updating = true,
+                Event::UpdateFailed(message) => {
+                    self.updating = false;
+                    self.error = Some(format!("Update failed: {message}"));
+                }
+                Event::Restart => {
+                    // Exit for real so the freshly installed version can start.
+                    tray::QUITTING.store(true, Ordering::SeqCst);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 Event::Approval(prompt) => {
                     self.approval = Some(prompt);
@@ -146,6 +162,18 @@ impl AtomApp {
                     }
                 });
             });
+            if let Some(version) = self.update.clone() {
+                ui.horizontal(|ui| {
+                    if self.updating {
+                        ui.colored_label(theme::WARN, format!("Installing ATom {version}… it will restart by itself."));
+                    } else {
+                        ui.colored_label(theme::OK, format!("ATom {version} is available."));
+                        if ui.button("Update now").clicked() {
+                            self.agent.send(Command::InstallUpdate);
+                        }
+                    }
+                });
+            }
             ui.add_space(4.0);
         });
     }

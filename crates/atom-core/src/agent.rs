@@ -1,3 +1,5 @@
+use crate::memory::Notes;
+use crate::update::{self, Update};
 use crate::integrations::{self, Integration, IntegrationStatus, State};
 use crate::tools::{self, Tools};
 use crate::{llm, Command, Config, Event, Message, Role};
@@ -14,6 +16,8 @@ const MAX_STEPS: usize = 10;
 
 /// Screenshots kept in the conversation sent to the model; older ones are dropped.
 const MAX_IMAGES: usize = 2;
+/// How often to look for a new release.
+const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
 type History = Arc<Mutex<Vec<Message>>>;
 /// Answer channel for the approval request the current turn is waiting on.
@@ -80,12 +84,15 @@ struct Agent {
     client: reqwest::Client,
     history: History,
     approval: Approval,
+    update: Arc<Mutex<Option<Update>>>,
+    installing: bool,
     tools: Arc<Tools>,
     turn: Option<Turn>,
     connecting: Option<JoinHandle<()>>,
     integrations: Vec<Integration>,
     emitter: Emitter,
     connected: UnboundedSender<(Tools, Vec<IntegrationStatus>)>,
+    install_done: UnboundedSender<()>,
 }
 
 impl Agent {
@@ -139,6 +146,21 @@ impl Agent {
         }));
     }
 
+    fn install_update(&mut self) {
+        let Some(update) = self.update.lock().unwrap().clone().filter(|_| !self.installing) else { return };
+        self.installing = true;
+        self.emitter.emit(Event::Updating);
+        let (client, emitter, done) = (self.client.clone(), self.emitter.clone(), self.install_done.clone());
+        tokio::spawn(async move {
+            let result = update::install(&client, &update).await;
+            let _ = done.send(());
+            emitter.emit(match result {
+                Ok(()) => Event::Restart,
+                Err(error) => Event::UpdateFailed(error),
+            });
+        });
+    }
+
     fn on_command(&mut self, command: Command) {
         match command {
             Command::Send(text) => self.start_turn(text),
@@ -153,6 +175,7 @@ impl Agent {
                 self.emitter.emit(Event::Cleared);
             }
             Command::SetIntegrations(list) => self.set_integrations(list),
+            Command::InstallUpdate => self.install_update(),
             Command::Approve(allowed) => {
                 if let Some(answer) = self.approval.lock().unwrap().take() {
                     let _ = answer.send(allowed);
@@ -169,19 +192,26 @@ async fn run(
     emitter: Emitter,
 ) {
     let (connected_tx, mut connected_rx) = unbounded_channel();
+    let (install_done_tx, mut install_done_rx) = unbounded_channel();
     let mut agent = Agent {
         config,
         client: reqwest::Client::new(),
         history: Arc::default(),
         approval: Arc::default(),
+        update: Arc::default(),
+        installing: false,
         tools: Arc::default(),
         turn: None,
         connecting: None,
         integrations,
         emitter,
         connected: connected_tx,
+        install_done: install_done_tx,
     };
     agent.reconnect();
+    if std::env::var_os("ATOM_NO_UPDATE_CHECK").is_none() {
+        tokio::spawn(check_for_updates(agent.client.clone(), agent.update.clone(), agent.emitter.clone()));
+    }
 
     loop {
         tokio::select! {
@@ -193,10 +223,30 @@ async fn run(
                 agent.tools = Arc::new(tools);
                 agent.emitter.emit(Event::Integrations(statuses));
             }
+            Some(()) = install_done_rx.recv() => agent.installing = false,
             () = async { agent.turn.as_mut().unwrap().as_mut().await }, if agent.turn.is_some() => {
                 agent.end_turn();
             }
         }
+    }
+}
+
+/// Looks for a new release shortly after start-up and then periodically.
+async fn check_for_updates(client: reqwest::Client, slot: Arc<Mutex<Option<Update>>>, emitter: Emitter) {
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    loop {
+        match update::check(&client).await {
+            Ok(Some(found)) => {
+                let version = found.version.clone();
+                let is_new = slot.lock().unwrap().replace(found.clone()).is_none_or(|old| old != found);
+                if is_new {
+                    emitter.emit(Event::UpdateAvailable(version));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => tracing::debug!("{error}"),
+        }
+        tokio::time::sleep(UPDATE_CHECK_EVERY).await;
     }
 }
 
@@ -213,7 +263,11 @@ async fn run_turn(
     for _ in 0..MAX_STEPS {
         let messages = {
             let mut history = history.lock().unwrap();
-            let mut messages = vec![Message::new(Role::System, config.system_prompt.clone())];
+            let mut system = config.system_prompt.clone();
+            if let Some(dir) = Notes::default_dir() {
+                system.push_str(&Notes::new(dir).prompt());
+            }
+            let mut messages = vec![Message::new(Role::System, system)];
             messages.extend(history.iter().cloned());
             history.push(Message::new(Role::Assistant, ""));
             messages

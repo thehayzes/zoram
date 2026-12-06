@@ -5,8 +5,10 @@ pub mod agent;
 pub mod config;
 pub mod integrations;
 pub mod llm;
+pub mod memory;
 pub mod protocol;
 pub mod tools;
+pub mod update;
 
 pub use agent::{spawn, AgentHandle};
 pub use config::Config;

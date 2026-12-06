@@ -34,3 +34,11 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\atom.exe"; Description: "Start ATom now"; Flags: nowait postinstall skipifsilent
+; Silent updates started by ATom itself pass /update=1; relaunch the new version.
+Filename: "{app}\atom.exe"; Flags: nowait; Check: IsUpdate
+
+[Code]
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:update|0}') = '1';
+end;

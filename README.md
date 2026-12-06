@@ -53,6 +53,24 @@ Integrations are stored in `integrations.json` next to `config.toml` (mode
 0600 on Linux, since it holds tokens). Tool names the model sees are prefixed
 with the integration name.
 
+## Preferences and memory
+
+ATom keeps two Markdown files in its data directory (`~/.local/share/atom/` on
+Linux, `%APPDATA%\atom\data\` on Windows): `preferences.md`, where it saves
+anything you tell it you prefer, and `memory.md`, for important lasting facts
+only (not a log of what it does). Both are sent with every request, so ATom
+sees them in every conversation; you can also edit them by hand. They are
+capped at 12,000 characters each and are never touched by updates.
+
+## Updates
+
+ATom checks GitHub Releases shortly after start and every 6 hours. When a newer
+release exists, an "Update now" button appears at the top of the window. It
+downloads the installer, installs it and restarts ATom by itself (on Linux the
+`.deb` install asks for your password through `pkexec`). Config, integrations,
+preferences and memory live outside the install folder and are kept. Set
+`ATOM_NO_UPDATE_CHECK=1` to turn the check off.
+
 ## Configuration
 
 On first run ATom writes `config.toml` in your user config directory

@@ -71,6 +71,8 @@ pub enum Command {
     SetIntegrations(Vec<Integration>),
     /// The user's answer to an [`Event::Approval`] request.
     Approve(bool),
+    /// Download and install the update announced by [`Event::UpdateAvailable`].
+    InstallUpdate,
 }
 
 /// Updates from the agent to a front end.
@@ -89,4 +91,12 @@ pub enum Event {
     /// The model wants to do something that needs the user's permission
     /// (text describing it). The turn waits for [`Command::Approve`].
     Approval(String),
+    /// A newer release exists (its version).
+    UpdateAvailable(String),
+    /// The update is being downloaded and installed.
+    Updating,
+    /// The update failed; the app keeps running.
+    UpdateFailed(String),
+    /// The update is installed; the front end should exit so the new version starts.
+    Restart,
 }

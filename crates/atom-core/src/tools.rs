@@ -11,6 +11,7 @@ use std::time::Duration;
 
 mod computer;
 mod home_assistant;
+mod notes;
 
 use computer::Computer;
 use home_assistant::HomeAssistant;
@@ -46,6 +47,7 @@ enum Backend {
     Mcp(McpClient),
     HomeAssistant(HomeAssistant),
     Computer(Computer),
+    Notes(crate::memory::Notes),
 }
 
 struct Route {
@@ -101,6 +103,7 @@ impl Tools {
                 (CALL_TIMEOUT, call_mcp(client, &route.tool, arguments).map_ok(Output::text).boxed())
             }
             Backend::Computer(computer) => (computer::CALL_TIMEOUT, computer.call(&route.tool, arguments).boxed()),
+            Backend::Notes(n) => (CALL_TIMEOUT, std::future::ready(notes::call(n, &route.tool, &arguments).map(Output::text)).boxed()),
         };
         match tokio::time::timeout(limit, run).await {
             Ok(Ok(mut output)) => {
@@ -139,6 +142,13 @@ pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationSta
             for def in defs {
                 tools.add(&prefix, backend.clone(), def, ask);
             }
+        }
+    }
+    // The preferences and memory tools are always available.
+    if let Some(dir) = crate::memory::Notes::default_dir() {
+        let backend = Arc::new(Backend::Notes(crate::memory::Notes::new(dir)));
+        for def in notes::tools() {
+            tools.add("atom", backend.clone(), def, false);
         }
     }
     (tools, statuses)
