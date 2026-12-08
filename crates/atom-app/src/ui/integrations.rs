@@ -1,5 +1,5 @@
 use super::{theme, AtomApp};
-use atom_core::{Integration, Kind, State};
+use atom_core::{Command, Integration, Kind, State};
 use eframe::egui;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -11,6 +11,7 @@ pub struct Editor {
     name: String,
     fields: Fields,
     error: Option<String>,
+    instructions: &'static str,
 }
 
 enum Fields {
@@ -22,7 +23,7 @@ enum Fields {
 
 impl Editor {
     fn blank(name: &str, fields: Fields) -> Self {
-        Self { id: None, enabled: true, name: name.into(), fields, error: None }
+        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: "" }
     }
 
     fn from(integration: &Integration) -> Self {
@@ -34,6 +35,7 @@ impl Editor {
             },
             Kind::McpHttp { url, token } => Fields::Http { url: url.clone(), token: token.clone() },
             Kind::Computer { confirm } => Fields::Computer { confirm: *confirm },
+            Kind::Browser => unreachable!("browser is managed by its toggle"),
         };
         Self {
             id: Some(integration.id),
@@ -41,6 +43,7 @@ impl Editor {
             name: integration.name.clone(),
             fields,
             error: None,
+            instructions: "",
         }
     }
 
@@ -84,42 +87,31 @@ enum Action {
 }
 
 fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
-    ui.horizontal(|ui| {
-        ui.heading("Integrations");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.menu_button("+ Add", |ui| {
-                let choices = [
-                    ("Home Assistant", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
-                    ("Computer control", Fields::Computer { confirm: true }),
-                    ("MCP server (local command)", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
-                    ("MCP server (remote URL)", Fields::Http { url: String::new(), token: String::new() }),
-                ];
-                for (label, fields) in choices {
-                    if ui.button(label).clicked() {
-                        let name = if label == "Computer control" {
-                            "Computer"
-                        } else {
-                            label.split(" (").next().unwrap_or(label)
-                        };
-                        app.editor = Some(Editor::blank(name, fields));
-                        ui.close();
-                    }
-                }
-            });
-        });
-    });
-    ui.label("Connect ATom to Home Assistant, MCP servers, or let it control this computer. Their tools become available in chat.");
-    ui.separator();
-
-    if app.integrations.is_empty() {
-        ui.add_space(12.0);
-        ui.weak("No integrations yet. Use “+ Add” to connect one.");
-        return;
-    }
-
     let mut action = None;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.heading("Settings");
+        model_settings(ui, app);
+        ui.separator();
+        controls(ui, app);
+        ui.separator();
+        ui.heading("Integration store");
+        ui.label("Choose a service for setup instructions. Custom MCP servers are available below.");
+        for (name, instructions, fields) in catalog() {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(name);
+                if ui.button("Set up").clicked() {
+                    let mut editor = Editor::blank(name, fields);
+                    editor.instructions = instructions;
+                    app.editor = Some(editor);
+                }
+            });
+        }
+        ui.separator();
+        ui.heading("Connected integrations");
         for (index, integration) in app.integrations.iter().enumerate() {
+            if matches!(integration.kind, Kind::Computer { .. } | Kind::Browser) {
+                continue;
+            }
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -171,6 +163,118 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
     }
 }
 
+const PROVIDERS: &[(&str, &str, &str)] = &[
+    ("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"),
+    ("Anthropic (OpenAI compatibility)", "https://api.anthropic.com/v1", "claude-sonnet-4-5"),
+    ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    ("Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+    ("OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"),
+    ("xAI", "https://api.x.ai/v1", "grok-3-mini"),
+    ("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat"),
+    ("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest"),
+    ("Together AI", "https://api.together.xyz/v1", "meta-llama/Llama-3.3-70B-Instruct-Turbo"),
+    ("Ollama", "http://localhost:11434/v1", "llama3.2"),
+    ("LM Studio", "http://localhost:1234/v1", "local-model"),
+];
+
+fn model_settings(ui: &mut egui::Ui, app: &mut AtomApp) {
+    ui.heading("Model provider");
+    let current = PROVIDERS.iter().find(|(_, url, _)| *url == app.config.base_url).map_or("Custom", |p| p.0);
+    egui::ComboBox::from_id_salt("provider").selected_text(current).show_ui(ui, |ui| {
+        for &(name, url, model) in PROVIDERS {
+            if ui.selectable_label(current == name, name).clicked() && current != name {
+                app.config.base_url = url.into();
+                app.config.model = model.into();
+                app.config.api_key.clear();
+            }
+        }
+    });
+    ui.label("API base URL (OpenAI-compatible)");
+    ui.text_edit_singleline(&mut app.config.base_url);
+    ui.label("API key (optional for local servers)");
+    ui.add(egui::TextEdit::singleline(&mut app.config.api_key).password(true));
+    ui.label("Model name");
+    ui.text_edit_singleline(&mut app.config.model);
+    ui.label("System prompt");
+    ui.add(egui::TextEdit::multiline(&mut app.config.system_prompt).desired_rows(3));
+    ui.weak("Keys are stored in config.toml. Environment overrides take precedence on startup. Anthropic uses its OpenAI compatibility API.");
+    if ui.button("Save model settings").clicked() {
+        if app.config.base_url.trim().is_empty() || app.config.model.trim().is_empty() {
+            app.error = Some("Enter a base URL and model name.".into());
+        } else {
+            match app.config.save() {
+                Ok(()) => {
+                    app.agent.send(Command::SetConfig(app.config.clone()));
+                    app.error = None;
+                }
+                Err(error) => app.error = Some(format!("Could not save model settings: {error:#}")),
+            }
+        }
+    }
+    if let Some(error) = &app.error {
+        ui.colored_label(theme::ERROR, error);
+    }
+}
+
+fn controls(ui: &mut egui::Ui, app: &mut AtomApp) {
+    ui.heading("Computer and web");
+    let computer = app.integrations.iter().any(|i| i.enabled && matches!(i.kind, Kind::Computer { .. }));
+    let mut enabled = computer;
+    if ui.checkbox(&mut enabled, "Computer control").changed() {
+        set_control(app, enabled, true);
+    }
+    if computer {
+        if let Some(integration) = app.integrations.iter_mut().find(|i| i.enabled && matches!(i.kind, Kind::Computer { .. })) {
+            if let Kind::Computer { confirm } = &mut integration.kind {
+                if ui.checkbox(confirm, "Ask before computer actions (recommended)").changed() {
+                    app.apply_integrations();
+                }
+            }
+        }
+    }
+    ui.weak("Runs commands and controls your screen. Screenshots are sent to the model without approval.");
+    let browser = app.integrations.iter().any(|i| i.enabled && matches!(i.kind, Kind::Browser));
+    let mut enabled = browser;
+    if ui.checkbox(&mut enabled, "Web browser automation").changed() {
+        set_control(app, enabled, false);
+    }
+    ui.weak("Requires Node.js and npx. Downloads and runs Microsoft's Playwright MCP server; browser actions require approval. Web pages can contain untrusted instructions.");
+    for integration in app.integrations.iter().filter(|i| matches!(i.kind, Kind::Computer { .. } | Kind::Browser)) {
+        let (color, text) = status_text(app.statuses.get(&integration.id), integration.enabled);
+        ui.colored_label(color, format!("{}: {text}", integration.kind_label()));
+    }
+}
+
+fn set_control(app: &mut AtomApp, enabled: bool, computer: bool) {
+    let mut found = false;
+    for integration in &mut app.integrations {
+        if (computer && matches!(integration.kind, Kind::Computer { .. }))
+            || (!computer && matches!(integration.kind, Kind::Browser)) {
+            integration.enabled = enabled && !found;
+            found = true;
+        }
+    }
+    if enabled && !found {
+        let (name, kind) = if computer {
+            ("Computer", Kind::Computer { confirm: true })
+        } else {
+            ("Browser", Kind::Browser)
+        };
+        app.integrations.push(Integration::new(name, kind));
+    }
+    app.apply_integrations();
+}
+
+fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
+    vec![
+        ("Home Assistant", "Create a long-lived access token in Home Assistant under your profile, then enter your server URL and token.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
+        ("GitHub", "Create a GitHub personal access token with only the permissions you need. Paste it below. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
+        ("Context7", "Connect to Context7's hosted MCP server for library documentation. Visit https://context7.com/ for account and API key details.", Fields::Http { url: "https://mcp.context7.com/mcp".into(), token: String::new() }),
+        ("Custom remote MCP", "Enter a streamable HTTP MCP URL and an optional bearer token. OAuth-only services are not supported.", Fields::Http { url: String::new(), token: String::new() }),
+        ("Custom local MCP", "Install the server's prerequisites and enter its command and environment variables as instructed by its provider.", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
+    ]
+}
+
 fn status_text(state: Option<&State>, enabled: bool) -> (egui::Color32, String) {
     match state {
         _ if !enabled => (theme::MUTED, "Disabled".into()),
@@ -192,6 +296,10 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
 
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().text_edit_width = ui.available_width();
+        if !editor.instructions.is_empty() {
+            ui.label(editor.instructions);
+            ui.add_space(6.0);
+        }
         field(ui, "Name", |ui| ui.text_edit_singleline(&mut editor.name));
         match &mut editor.fields {
             Fields::HomeAssistant { url, token } => {

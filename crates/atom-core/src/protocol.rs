@@ -69,6 +69,8 @@ pub enum Command {
     Clear,
     /// Replace the full list of integrations: saves it and reconnects them.
     SetIntegrations(Vec<Integration>),
+    /// Apply saved model settings to future turns.
+    SetConfig(crate::Config),
     /// The user's answer to an [`Event::Approval`] request.
     Approve(bool),
     /// Download and install the update announced by [`Event::UpdateAvailable`].

@@ -47,6 +47,8 @@ pub enum Kind {
         #[serde(default = "yes")]
         confirm: bool,
     },
+    /// Playwright browser automation through its local MCP server.
+    Browser,
 }
 
 fn yes() -> bool {
@@ -64,6 +66,7 @@ impl Integration {
             Kind::McpStdio { .. } => "MCP (local command)",
             Kind::McpHttp { .. } => "MCP (remote URL)",
             Kind::Computer { .. } => "Computer control",
+            Kind::Browser => "Web browser",
         }
     }
 
@@ -91,7 +94,7 @@ impl Integration {
                     return Err("Enter the MCP server URL.".into());
                 }
             }
-            Kind::Computer { .. } => {}
+            Kind::Computer { .. } | Kind::Browser => {}
         }
         Ok(())
     }
@@ -162,6 +165,7 @@ mod tests {
             ),
             Integration::new("Remote", Kind::McpHttp { url: "https://x/mcp".into(), token: String::new() }),
             Integration::new("Computer", Kind::Computer { confirm: false }),
+            Integration::new("Browser", Kind::Browser),
         ];
         let back: Vec<Integration> = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
         assert_eq!(back, list);

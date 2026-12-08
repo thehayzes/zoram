@@ -29,6 +29,7 @@ pub struct AtomApp {
     view: View,
     messages: Vec<ChatMessage>,
     input: String,
+    config: Config,
     busy: bool,
     error: Option<String>,
     integrations: Vec<Integration>,
@@ -47,7 +48,7 @@ impl AtomApp {
         theme::apply(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
-        let agent = atom_core::spawn(config, integrations.clone(), {
+        let agent = atom_core::spawn(config.clone(), integrations.clone(), {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
@@ -58,6 +59,7 @@ impl AtomApp {
             view: View::Chat,
             messages: Vec::new(),
             input: String::new(),
+            config,
             busy: false,
             error: None,
             integrations,
@@ -152,7 +154,7 @@ impl AtomApp {
                 ui.heading("ATom");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = match self.view {
-                        View::Chat => "Integrations",
+                        View::Chat => "Settings",
                         View::Integrations => "← Back to chat",
                     };
                     if ui.button(label).clicked() {

@@ -31,9 +31,11 @@ Closing the window hides it; use the tray menu's Quit to exit.
 
 ## Integrations
 
-Click **Integrations** at the top of the window to add, edit, disable or
-delete integrations; changes are saved and reconnected immediately, and each
-one shows its connection status and tool count.
+Click **Settings** at the top of the window. The integration store offers
+setup for Home Assistant, GitHub, Context7 and custom MCP servers; connected
+integrations can be edited, disabled or deleted. Changes are saved and
+reconnected immediately. This is a starter catalog, not the full Claude
+marketplace; OAuth-only MCP servers are not yet supported.
 
 - **Home Assistant:** enter your URL and a long-lived access token (HA profile
   → Security). ATom can list entities, read states and call services.
@@ -42,12 +44,21 @@ one shows its connection status and tool count.
   optional `KEY=value` environment lines.
 - **MCP server (remote URL):** a streamable-HTTP MCP endpoint with an optional
   bearer token.
-- **Computer control:** lets ATom run shell commands, take screenshots (the
+- **Computer control toggle:** lets ATom run shell commands, take screenshots (the
   model sees them, so it needs a vision-capable model), move the mouse, click,
-  scroll, type and press shortcuts, as you. Off until you add it. By default
+  scroll, type and press shortcuts, as you. Off until enabled. By default
   every action except a screenshot needs your approval in the chat window
   (untick "Ask me before every action" to let it act freely). On Linux it
   needs an X11 session; Wayland is not supported.
+- **Web browser automation toggle:** uses Microsoft's Playwright MCP server
+  to navigate, search and interact with pages. Install Node.js (including
+  `npx`); enabling this downloads and runs `@playwright/mcp@0.0.85`, and
+  Playwright may need to download a browser on first use. Every browser tool
+  call requires approval. Web pages are untrusted and may try to influence
+  the model; review actions carefully. Playwright may save snapshots and
+  other output in the `browser-output` folder in ATom's data directory;
+  these files can contain private page contents. The agent currently limits each
+  request to ten model/tool rounds.
 
 Integrations are stored in `integrations.json` next to `config.toml` (mode
 0600 on Linux, since it holds tokens). Tool names the model sees are prefixed
@@ -73,10 +84,19 @@ preferences and memory live outside the install folder and are kept. Set
 
 ## Configuration
 
+Select a provider in **Settings**, enter its model name and API key, then
+save. OpenAI, Anthropic (via its OpenAI compatibility API), Gemini, Groq,
+OpenRouter, xAI, DeepSeek, Mistral, Together AI, Ollama and LM Studio have
+presets. The base URL is editable for other OpenAI-compatible services.
+Model availability and tool support depend on the provider. Local servers
+may not need a key. Changing providers clears the key in the form so it
+isn't accidentally sent to the new provider.
+
 On first run ATom writes `config.toml` in your user config directory
 (`~/.config/atom/` on Linux, `%APPDATA%\atom\config\` on Windows) with
 `base_url`, `api_key`, `model` and `system_prompt`. The environment variables
-`OPENAI_BASE_URL`, `OPENAI_API_KEY` and `ATOM_MODEL` override the file. Leave
+`OPENAI_BASE_URL`, `OPENAI_API_KEY` and `ATOM_MODEL` override the file on
+startup; settings saved in the UI include the currently loaded values. Leave
 `api_key` empty for local endpoints that need none. Chat messages are sent to
 the configured provider and are not persisted.
 

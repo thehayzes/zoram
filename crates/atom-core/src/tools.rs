@@ -45,6 +45,7 @@ struct ToolDef {
 
 enum Backend {
     Mcp(McpClient),
+    Browser { client: McpClient, output_dir: std::path::PathBuf },
     HomeAssistant(HomeAssistant),
     Computer(Computer),
     Notes(crate::memory::Notes),
@@ -82,6 +83,7 @@ impl Tools {
                 let args = serde_json::from_str(arguments).unwrap_or(Value::Null);
                 Some(Computer::describe(&route.tool, &args))
             }
+            Backend::Browser { .. } => Some(format!("Browser action: {}\nArguments: {}", route.tool, arguments)),
             _ => None,
         }
     }
@@ -101,6 +103,9 @@ impl Tools {
             Backend::HomeAssistant(ha) => (CALL_TIMEOUT, ha.call(&route.tool, arguments).map_ok(Output::text).boxed()),
             Backend::Mcp(client) => {
                 (CALL_TIMEOUT, call_mcp(client, &route.tool, arguments).map_ok(Output::text).boxed())
+            }
+            Backend::Browser { client, output_dir } => {
+                (CALL_TIMEOUT, call_browser(client, output_dir, &route.tool, arguments).map_ok(Output::text).boxed())
             }
             Backend::Computer(computer) => (computer::CALL_TIMEOUT, computer.call(&route.tool, arguments).boxed()),
             Backend::Notes(n) => (CALL_TIMEOUT, std::future::ready(notes::call(n, &route.tool, &arguments).map(Output::text)).boxed()),
@@ -123,7 +128,8 @@ pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationSta
         if !integration.enabled {
             return (State::Disabled, None);
         }
-        match tokio::time::timeout(CONNECT_TIMEOUT, connect_one(&integration.kind)).await {
+        let timeout = if matches!(integration.kind, Kind::Browser) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
+        match tokio::time::timeout(timeout, connect_one(&integration.kind)).await {
             Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
             Ok(Err(error)) => (State::Failed(error), None),
             Err(_) => (State::Failed("timed out while connecting".into()), None),
@@ -138,7 +144,7 @@ pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationSta
         if let Some((backend, defs)) = connected {
             let backend = Arc::new(backend);
             let prefix = sanitize(&integration.name);
-            let ask = matches!(integration.kind, Kind::Computer { confirm: true });
+            let ask = matches!(integration.kind, Kind::Computer { confirm: true } | Kind::Browser);
             for def in defs {
                 tools.add(&prefix, backend.clone(), def, ask);
             }
@@ -180,6 +186,21 @@ async fn connect_one(kind: &Kind) -> Result<(Backend, Vec<ToolDef>), String> {
             Ok((Backend::HomeAssistant(ha), defs))
         }
         Kind::Computer { .. } => Ok((Backend::Computer(Computer::default()), Computer::tools())),
+        Kind::Browser => {
+            let dir = crate::memory::Notes::default_dir().ok_or("no data directory available for browser output")?.join("browser-output");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("could not create browser output directory: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    .map_err(|e| format!("could not protect browser output directory: {e}"))?;
+            }
+            let output = dir.to_str().ok_or("browser output directory is not valid UTF-8")?;
+            let args = vec!["-y".into(), "@playwright/mcp@0.0.85".into(), "--output-dir".into(), output.into()];
+            let client = mcp_stdio("npx", &args, &Default::default()).await?;
+            let defs = list_mcp_tools(&client).await?;
+            Ok((Backend::Browser { client: Arc::new(client), output_dir: dir }, defs))
+        }
         Kind::McpStdio { command, args, env } => {
             let client = mcp_stdio(command, args, env).await?;
             let defs = list_mcp_tools(&client).await?;
@@ -275,6 +296,49 @@ async fn call_mcp(
         return Err(text);
     }
     Ok(text)
+}
+
+async fn call_browser(
+    client: &RunningService<RoleClient, ()>,
+    output_dir: &std::path::Path,
+    tool: &str,
+    arguments: serde_json::Map<String, Value>,
+) -> Result<String, String> {
+    let mut result = call_mcp(client, tool, arguments).await?;
+    if let Some(snapshot) = result.lines().find_map(|line| {
+        line.strip_prefix("- [Snapshot](").and_then(|line| line.strip_suffix(')'))
+    }) {
+        match read_browser_snapshot(output_dir, snapshot) {
+            Ok(snapshot) => result.push_str(&format!("\nPage snapshot:\n{snapshot}")),
+            Err(error) => result.push_str(&format!("\nCould not read page snapshot: {error}")),
+        }
+    }
+    if matches!(tool, "browser_navigate" | "browser_click" | "browser_press_key" | "browser_navigate_back") {
+        let args = json!({
+            "function": "() => JSON.stringify({text: document.body?.innerText?.slice(0, 6000), links: Array.from(document.querySelectorAll('a[href]')).slice(0, 30).map(a => ({text: a.innerText.slice(0, 100), url: a.href}))})"
+        }).as_object().cloned().expect("browser evaluation arguments are an object");
+        match call_mcp(client, "browser_evaluate", args).await {
+            Ok(page) => result.push_str(&format!("\nPage text and links:\n{page}")),
+            Err(error) => result.push_str(&format!("\nCould not read page text: {error}")),
+        }
+    }
+    Ok(result)
+}
+
+fn read_browser_snapshot(dir: &std::path::Path, snapshot: &str) -> Result<String, String> {
+    let name = std::path::Path::new(snapshot).file_name().and_then(|n| n.to_str())
+        .filter(|n| n.starts_with("page-") && n.ends_with(".yml"))
+        .ok_or("invalid browser snapshot name")?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let path = dir.join(name).canonicalize().map_err(|e| e.to_string())?;
+    if path.parent() != Some(dir.as_path()) {
+        return Err("snapshot is outside the browser output directory".into());
+    }
+    let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > 1_000_000 {
+        return Err("browser snapshot is not a regular file or is too large".into());
+    }
+    std::fs::read_to_string(path).map_err(|e| e.to_string())
 }
 
 /// Lowercase letters, digits and underscores: safe in tool names for every provider.

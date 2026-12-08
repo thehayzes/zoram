@@ -9,7 +9,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.colored_label(theme::WARN, "ATom wants to:");
-                ui.add(egui::Label::new(egui::RichText::new(prompt).monospace()).selectable(true));
+                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(prompt).monospace()).wrap().selectable(true));
+                });
                 ui.horizontal(|ui| {
                     if ui.button("Allow").clicked() {
                         app.approval = None;
@@ -78,9 +80,34 @@ fn bubble(ui: &mut egui::Ui, role: Role, text: &str) {
     };
     ui.with_layout(layout, |ui| {
         egui::Frame::new().fill(fill).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
-            ui.set_max_width(ui.available_width() * 0.85);
-            ui.add(egui::Label::new(text).selectable(true));
+            ui.set_width((ui.available_width() * 0.85 - 16.0).max(0.0));
+            ui.add(egui::Label::new(text).wrap().selectable(true));
         });
     });
     ui.add_space(4.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_messages_fit_a_narrow_window() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 600.0))),
+            ..Default::default()
+        };
+        let mut width = 0.0;
+        let mut height = 0.0;
+        let mut output = ctx.run_ui(input, |ui| {
+            let before = ui.cursor().top();
+            bubble(ui, Role::Assistant, &"averylongword".repeat(100));
+            width = ui.min_rect().width();
+            height = ui.cursor().top() - before;
+        });
+        output.textures_delta.clear();
+        assert!(width <= 320.0, "message overflowed: {width}");
+        assert!(height > 40.0, "message did not wrap: {height}");
+    }
 }

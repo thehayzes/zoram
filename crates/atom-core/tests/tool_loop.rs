@@ -199,3 +199,87 @@ fn denied_command_never_runs() {
     let (_, reply) = computer_turn(false);
     assert_eq!(reply, "denied");
 }
+
+#[test]
+fn changed_model_settings_apply_to_the_next_turn() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    let recorded = bodies.clone();
+    runtime.spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let (_, body) = read_request(&mut socket).await;
+                recorded.lock().unwrap().push(body);
+                let _ = socket.write_all(sse(&[r#"{"choices":[{"delta":{"content":"ok"}}]}"#]).as_bytes()).await;
+            });
+        }
+    });
+    let mut config = Config {
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+        model: "first".into(),
+        ..Config::default()
+    };
+    let agent = atom_core::spawn(config.clone(), vec![], || {});
+    agent.send(Command::Send("hello".into()));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut turns = 0;
+    while Instant::now() < deadline && turns < 2 {
+        match agent.try_recv() {
+            Some(Event::Done) => {
+                turns += 1;
+                if turns == 1 {
+                    config.model = "second".into();
+                    agent.send(Command::SetConfig(config.clone()));
+                    agent.send(Command::Send("again".into()));
+                }
+            }
+            Some(Event::Error(error)) => panic!("{error}"),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert_eq!(turns, 2);
+    let bodies = bodies.lock().unwrap();
+    assert!(bodies[0].contains(r#""model":"first""#));
+    assert!(bodies[1].contains(r#""model":"second""#));
+}
+
+#[test]
+#[ignore = "requires Node.js, Playwright MCP, Chromium and a display"]
+fn browser_can_navigate_with_approval() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = read_request(&mut socket).await;
+                    let body = "<html><title>ATom browser test</title><body>unique browser test content <a href='/next'>Next page</a></body></html>";
+                    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let browser = Integration::new("Browser", Kind::Browser);
+        let (tools, statuses) = atom_core::tools::connect(&[browser]).await;
+        assert!(matches!(statuses[0].state, State::Connected { .. }), "{:?}", statuses[0].state);
+        let name = "browser__browser_navigate";
+        assert!(tools.specs().iter().any(|spec| spec["function"]["name"] == name));
+        let args = serde_json::json!({"url": url}).to_string();
+        assert!(tools.approval_prompt(name, &args).is_some());
+        let result = tools.call(name, &args).await;
+        assert!(result.text.contains("unique browser test content"), "{}", result.text);
+        assert!(result.text.contains("[ref="), "missing interactive snapshot: {}", result.text);
+        let link = result.text.lines().find(|line| line.contains("Next page") && line.contains("[ref="))
+            .expect("link not in snapshot");
+        let reference = link.split("[ref=").nth(1).unwrap().split(']').next().unwrap();
+        let click = serde_json::json!({"target": reference}).to_string();
+        assert!(tools.approval_prompt("browser__browser_click", &click).is_some());
+        let clicked = tools.call("browser__browser_click", &click).await;
+        assert!(clicked.text.contains("/next"), "{}", clicked.text);
+    });
+}

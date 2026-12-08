@@ -32,6 +32,32 @@ impl Config {
         ProjectDirs::from("", "", "atom").map(|d| d.config_dir().join("config.toml"))
     }
 
+    /// Save model settings for the next launch.
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path().context("no config directory available")?;
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text = toml::to_string_pretty(self)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(false).mode(0o600)
+                .open(path).with_context(|| format!("opening {}", path.display()))?;
+            use std::io::Write;
+            file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            file.set_len(0)?;
+            file.write_all(text.as_bytes()).with_context(|| format!("writing {}", path.display()))?;
+        }
+        #[cfg(not(unix))]
+        std::fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    }
+
     /// Loads the config file (creating a default one on first run), then applies
     /// `OPENAI_BASE_URL`, `OPENAI_API_KEY` and `ATOM_MODEL` overrides.
     pub fn load() -> Result<Self> {
@@ -84,5 +110,21 @@ mod tests {
         let mut config = Config::default();
         config.apply_env(|k| (k == "ATOM_MODEL").then(|| "env-model".to_string()));
         assert_eq!(config.model, "env-model");
+    }
+
+    #[test]
+    fn saved_settings_round_trip_and_restrict_permissions() {
+        let path = std::env::temp_dir().join(format!("atom-config-test-{}", uuid::Uuid::new_v4()));
+        let config = Config { api_key: "secret".into(), model: "test-model".into(), ..Config::default() };
+        config.save_to(&path).unwrap();
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.model, "test-model");
+        assert_eq!(saved.api_key, "secret");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }
