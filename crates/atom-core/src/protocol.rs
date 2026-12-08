@@ -71,6 +71,7 @@ pub enum Command {
     SetIntegrations(Vec<Integration>),
     /// Apply saved model settings to future turns.
     SetConfig(crate::Config),
+    SearchRegistry { query: String, cursor: Option<String>, request_id: u64 },
     /// The user's answer to an [`Event::Approval`] request.
     Approve(bool),
     /// Download and install the update announced by [`Event::UpdateAvailable`].
@@ -101,4 +102,5 @@ pub enum Event {
     UpdateFailed(String),
     /// The update is installed; the front end should exit so the new version starts.
     Restart,
+    RegistryResults { request_id: u64, result: Result<crate::registry::Page, String> },
 }

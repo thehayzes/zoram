@@ -36,6 +36,10 @@ setup for Home Assistant, GitHub, Context7 and custom MCP servers; connected
 integrations can be edited, disabled or deleted. Changes are saved and
 reconnected immediately. This is a starter catalog, not the full Claude
 marketplace; OAuth-only MCP servers are not yet supported.
+The store can also search the public MCP Registry. Its community listings are
+not vetted by ATom; review each publisher's setup documentation and requested
+permissions. Listings requiring OAuth, custom HTTP headers, URL substitutions
+or local packages need manual setup.
 
 - **Home Assistant:** enter your URL and a long-lived access token (HA profile
   → Security). ATom can list entities, read states and call services.

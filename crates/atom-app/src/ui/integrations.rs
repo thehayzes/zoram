@@ -11,7 +11,7 @@ pub struct Editor {
     name: String,
     fields: Fields,
     error: Option<String>,
-    instructions: &'static str,
+    instructions: String,
 }
 
 enum Fields {
@@ -23,7 +23,7 @@ enum Fields {
 
 impl Editor {
     fn blank(name: &str, fields: Fields) -> Self {
-        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: "" }
+        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: String::new() }
     }
 
     fn from(integration: &Integration) -> Self {
@@ -43,7 +43,7 @@ impl Editor {
             name: integration.name.clone(),
             fields,
             error: None,
-            instructions: "",
+            instructions: String::new(),
         }
     }
 
@@ -101,11 +101,12 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                 ui.strong(name);
                 if ui.button("Set up").clicked() {
                     let mut editor = Editor::blank(name, fields);
-                    editor.instructions = instructions;
+                    editor.instructions = instructions.into();
                     app.editor = Some(editor);
                 }
             });
         }
+        registry_store(ui, app);
         ui.separator();
         ui.heading("Connected integrations");
         for (index, integration) in app.integrations.iter().enumerate() {
@@ -160,6 +161,54 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             app.apply_integrations();
         }
         None => {}
+    }
+}
+
+fn registry_store(ui: &mut egui::Ui, app: &mut AtomApp) {
+    ui.separator();
+    ui.heading("Browse the public MCP Registry");
+    ui.weak("Community listings are not verified by ATom. Review the publisher, permissions and setup instructions before connecting. This is separate from Claude's directory.");
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 70.0).max(0.0);
+        ui.add(egui::TextEdit::singleline(&mut app.registry_query).desired_width(width).hint_text("Search service name (3+ characters)"));
+        if ui.button("Search").clicked() {
+            app.search_registry(false);
+        }
+    });
+    if app.registry_loading {
+        ui.label("Loading registry…");
+    }
+    if let Some(error) = &app.registry_error {
+        ui.colored_label(theme::ERROR, format!("Registry: {error}"));
+    }
+    for entry in &app.registry_entries {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(&entry.title);
+            ui.weak(&entry.name);
+            ui.label(&entry.description);
+            if let Some(url) = entry.repository.as_deref().filter(|url| url.starts_with("https://")) {
+                ui.hyperlink_to("Publisher setup instructions", url);
+            } else {
+                ui.weak("No publisher instructions were supplied by the registry.");
+            }
+            match entry.remote.as_deref() {
+                Some(url) if url.starts_with("https://") && !url.contains(['{', '}']) && !entry.has_headers => {
+                    ui.weak("Remote MCP; bearer-token authentication only. OAuth is not supported.");
+                    if ui.button("Set up remote").clicked() {
+                        let mut editor = Editor::blank(&entry.title, Fields::Http { url: url.into(), token: String::new() });
+                        editor.instructions = format!("Review {} and its publisher instructions before connecting. Enter a bearer token if required. OAuth sign-in is not supported.", entry.name);
+                        app.editor = Some(editor);
+                    }
+                }
+                _ => {
+                    ui.weak("Manual setup required: this listing needs a local package, custom headers, or a URL template.");
+                }
+            }
+        });
+    }
+    if app.registry_next.is_some() && !app.registry_loading && ui.button("More results").clicked() {
+        app.search_registry(true);
     }
 }
 
@@ -297,7 +346,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().text_edit_width = ui.available_width();
         if !editor.instructions.is_empty() {
-            ui.label(editor.instructions);
+            ui.label(&editor.instructions);
             ui.add_space(6.0);
         }
         field(ui, "Name", |ui| ui.text_edit_singleline(&mut editor.name));

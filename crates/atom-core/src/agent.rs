@@ -176,6 +176,14 @@ impl Agent {
             }
             Command::SetIntegrations(list) => self.set_integrations(list),
             Command::SetConfig(config) => self.config = config,
+            Command::SearchRegistry { query, cursor, request_id } => {
+                let (client, emitter) = (self.client.clone(), self.emitter.clone());
+                tokio::spawn(async move {
+                    let result = crate::registry::search(&client, &query, cursor.as_deref()).await
+                        .map_err(|error| format!("{error:#}"));
+                    emitter.emit(Event::RegistryResults { request_id, result });
+                });
+            }
             Command::InstallUpdate => self.install_update(),
             Command::Approve(allowed) => {
                 if let Some(answer) = self.approval.lock().unwrap().take() {
