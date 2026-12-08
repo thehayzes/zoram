@@ -40,6 +40,12 @@ pub enum Kind {
         #[serde(default)]
         token: String,
     },
+    /// A remote MCP server authenticated with OAuth.
+    McpOAuth {
+        url: String,
+        #[serde(default)]
+        client_id: String,
+    },
     /// Lets the model run commands and control this computer's screen,
     /// mouse and keyboard.
     Computer {
@@ -65,6 +71,7 @@ impl Integration {
             Kind::HomeAssistant { .. } => "Home Assistant",
             Kind::McpStdio { .. } => "MCP (local command)",
             Kind::McpHttp { .. } => "MCP (remote URL)",
+            Kind::McpOAuth { .. } => "MCP (OAuth)",
             Kind::Computer { .. } => "Computer control",
             Kind::Browser => "Web browser",
         }
@@ -92,6 +99,12 @@ impl Integration {
             Kind::McpHttp { url, .. } => {
                 if url.trim().is_empty() {
                     return Err("Enter the MCP server URL.".into());
+                }
+            }
+            Kind::McpOAuth { url, .. } => {
+                let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "Enter a valid HTTPS MCP URL.")?;
+                if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+                    return Err("OAuth requires an HTTPS MCP URL without embedded credentials.".into());
                 }
             }
             Kind::Computer { .. } | Kind::Browser => {}
@@ -164,6 +177,7 @@ mod tests {
                 },
             ),
             Integration::new("Remote", Kind::McpHttp { url: "https://x/mcp".into(), token: String::new() }),
+            Integration::new("OAuth", Kind::McpOAuth { url: "https://x/mcp".into(), client_id: String::new() }),
             Integration::new("Computer", Kind::Computer { confirm: false }),
             Integration::new("Browser", Kind::Browser),
         ];

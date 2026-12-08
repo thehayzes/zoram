@@ -78,7 +78,9 @@ fn parse(data: &[u8]) -> Result<Page> {
         }
         let server = record.server;
         let remote = server.remotes.into_iter().find(|r| r.kind == "streamable-http");
-        let has_headers = remote.as_ref().is_some_and(|r| !r.headers.is_empty());
+        let has_headers = remote.as_ref().is_some_and(|r| r.headers.iter().any(|header| {
+            header["name"].as_str().is_none_or(|name| !name.eq_ignore_ascii_case("authorization"))
+        }));
         let remote = remote.map(|r| r.url);
         let title = if server.title.is_empty() { server.name.clone() } else { server.title };
         Some(Entry {
@@ -140,7 +142,7 @@ mod tests {
         assert_eq!(page.entries.len(), 1);
         assert_eq!(page.entries[0].title, "GitHub");
         assert_eq!(page.entries[0].remote.as_deref(), Some("https://example.com/mcp"));
-        assert!(page.entries[0].has_headers);
+        assert!(!page.entries[0].has_headers);
         assert_eq!(page.next_cursor.as_deref(), Some("abc"));
     }
 

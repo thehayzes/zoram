@@ -5,6 +5,7 @@ use crate::tools::{self, Tools};
 use crate::{llm, Command, Config, Event, Message, Role};
 use futures_util::StreamExt;
 use std::future::Future;
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{mpsc, Arc, Mutex};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -91,8 +92,11 @@ struct Agent {
     connecting: Option<JoinHandle<()>>,
     integrations: Vec<Integration>,
     emitter: Emitter,
-    connected: UnboundedSender<(Tools, Vec<IntegrationStatus>)>,
+    connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>)>,
+    connection_generation: u64,
     install_done: UnboundedSender<()>,
+    sign_ins: HashMap<uuid::Uuid, (uuid::Uuid, JoinHandle<()>)>,
+    sign_in_done: UnboundedSender<(uuid::Uuid, uuid::Uuid, Result<(), String>)>,
 }
 
 impl Agent {
@@ -117,15 +121,44 @@ impl Agent {
         was_running
     }
 
-    fn set_integrations(&mut self, integrations: Vec<Integration>) {
+    async fn set_integrations(&mut self, integrations: Vec<Integration>) {
         if let Err(error) = integrations::save(&integrations) {
-            self.emitter.emit(Event::Error(format!("Could not save integrations: {error:#}")));
+            self.emitter.emit(Event::IntegrationsRestored {
+                integrations: self.integrations.clone(),
+                error: format!("Could not save integrations: {error:#}"),
+            });
+            return;
+        }
+        if self.end_turn() {
+            self.emitter.emit(Event::Done);
+        }
+        if let Some(task) = self.connecting.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        self.tools = Arc::default();
+        for (id, (attempt, task)) in std::mem::take(&mut self.sign_ins) {
+            task.abort();
+            let _ = task.await;
+            self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Sign-in cancelled because settings changed.".into()) });
+        }
+        for old in &self.integrations {
+            if let crate::Kind::McpOAuth { url, .. } = &old.kind {
+                let same_server = integrations.iter().any(|i| {
+                    i.id == old.id && matches!(&i.kind, crate::Kind::McpOAuth { url: new_url, .. } if new_url == url)
+                });
+                if same_server { continue; }
+                if let Err(error) = crate::oauth::remove(old.id) {
+                    self.emitter.emit(Event::Error(format!("Could not remove OAuth credentials: {error:#}")));
+                }
+            }
         }
         self.integrations = integrations;
         self.reconnect();
     }
 
     fn reconnect(&mut self) {
+        self.connection_generation = self.connection_generation.wrapping_add(1);
         if let Some(previous) = self.connecting.take() {
             previous.abort();
         }
@@ -141,8 +174,10 @@ impl Agent {
 
         let list = self.integrations.clone();
         let done = self.connected.clone();
+        let generation = self.connection_generation;
         self.connecting = Some(tokio::spawn(async move {
-            let _ = done.send(tools::connect(&list).await);
+            let (tools, statuses) = tools::connect(&list).await;
+            let _ = done.send((generation, tools, statuses));
         }));
     }
 
@@ -161,7 +196,7 @@ impl Agent {
         });
     }
 
-    fn on_command(&mut self, command: Command) {
+    async fn on_command(&mut self, command: Command) {
         match command {
             Command::Send(text) => self.start_turn(text),
             Command::Cancel => {
@@ -174,7 +209,7 @@ impl Agent {
                 self.history.lock().unwrap().clear();
                 self.emitter.emit(Event::Cleared);
             }
-            Command::SetIntegrations(list) => self.set_integrations(list),
+            Command::SetIntegrations(list) => self.set_integrations(list).await,
             Command::SetConfig(config) => self.config = config,
             Command::SearchRegistry { query, cursor, request_id } => {
                 let (client, emitter) = (self.client.clone(), self.emitter.clone());
@@ -183,6 +218,37 @@ impl Agent {
                         .map_err(|error| format!("{error:#}"));
                     emitter.emit(Event::RegistryResults { request_id, result });
                 });
+            }
+            Command::SignInIntegration { id, attempt } => {
+                if let Some((_, task)) = self.sign_ins.remove(&id) {
+                    task.abort();
+                    let _ = task.await;
+                }
+                let Some(integration) = self.integrations.iter().find(|i| i.id == id && i.enabled) else {
+                    self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Integration is missing or disabled.".into()) });
+                    return;
+                };
+                let crate::Kind::McpOAuth { url, client_id } = &integration.kind else {
+                    self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("This integration does not use OAuth.".into()) });
+                    return;
+                };
+                let (url, client_id, emitter, done) =
+                    (url.clone(), client_id.clone(), self.emitter.clone(), self.sign_in_done.clone());
+                let task = tokio::spawn(async move {
+                    let result = crate::oauth::authorize(id, &url, &client_id, |url| {
+                        emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
+                    }).await.map_err(|error| format!("{error:#}"));
+                    let _ = done.send((id, attempt, result));
+                });
+                self.sign_ins.insert(id, (attempt, task));
+            }
+            Command::CancelIntegrationSignIn { id, attempt } => {
+                if self.sign_ins.get(&id).is_some_and(|(current, _)| *current == attempt) {
+                    let (_, task) = self.sign_ins.remove(&id).expect("sign-in exists");
+                    task.abort();
+                    let _ = task.await;
+                    self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Sign-in cancelled.".into()) });
+                }
             }
             Command::InstallUpdate => self.install_update(),
             Command::Approve(allowed) => {
@@ -202,6 +268,7 @@ async fn run(
 ) {
     let (connected_tx, mut connected_rx) = unbounded_channel();
     let (install_done_tx, mut install_done_rx) = unbounded_channel();
+    let (sign_in_done_tx, mut sign_in_done_rx) = unbounded_channel();
     let mut agent = Agent {
         config,
         client: reqwest::Client::new(),
@@ -215,7 +282,10 @@ async fn run(
         integrations,
         emitter,
         connected: connected_tx,
+        connection_generation: 0,
         install_done: install_done_tx,
+        sign_ins: HashMap::new(),
+        sign_in_done: sign_in_done_tx,
     };
     agent.reconnect();
     if std::env::var_os("ATOM_NO_UPDATE_CHECK").is_none() {
@@ -225,14 +295,26 @@ async fn run(
     loop {
         tokio::select! {
             command = commands.recv() => match command {
-                Some(command) => agent.on_command(command),
+                Some(command) => agent.on_command(command).await,
                 None => break,
             },
-            Some((tools, statuses)) = connected_rx.recv() => {
-                agent.tools = Arc::new(tools);
-                agent.emitter.emit(Event::Integrations(statuses));
+            Some((generation, tools, statuses)) = connected_rx.recv() => {
+                if generation == agent.connection_generation {
+                    agent.tools = Arc::new(tools);
+                    agent.emitter.emit(Event::Integrations(statuses));
+                }
             }
             Some(()) = install_done_rx.recv() => agent.installing = false,
+            Some((id, attempt, result)) = sign_in_done_rx.recv() => {
+                if agent.sign_ins.get(&id).is_some_and(|(current, _)| *current == attempt) {
+                    agent.sign_ins.remove(&id);
+                    let succeeded = result.is_ok();
+                    agent.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result });
+                    if succeeded {
+                        agent.reconnect();
+                    }
+                }
+            }
             () = async { agent.turn.as_mut().unwrap().as_mut().await }, if agent.turn.is_some() => {
                 agent.end_turn();
             }

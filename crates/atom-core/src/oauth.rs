@@ -1,0 +1,360 @@
+//! OAuth for remote MCP servers.
+use anyhow::{anyhow, bail, Context, Result};
+use async_trait::async_trait;
+use rmcp::transport::auth::{
+    AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, CredentialStore,
+    OAuthState, StoredCredentials,
+};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+pub(crate) fn ensure_tls_provider() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+}
+
+#[derive(Clone)]
+struct FileStore {
+    path: PathBuf,
+    url: String,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Saved {
+    url: String,
+    credentials: StoredCredentials,
+}
+
+fn lock_for(id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<std::collections::HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+    LOCKS.get_or_init(Default::default).lock().unwrap().entry(id).or_default().clone()
+}
+
+fn credential_path(id: Uuid) -> Result<PathBuf> {
+    let path = crate::integrations::path().context("no config directory available")?;
+    Ok(path.parent().context("invalid config directory")?.join("oauth").join(format!("{id}.json")))
+}
+
+impl FileStore {
+    fn new(id: Uuid, url: &str) -> Result<Self> {
+        Ok(Self { path: credential_path(id)?, url: url.into(), refresh_lock: lock_for(id) })
+    }
+
+    fn save_file(&self, credentials: StoredCredentials) -> Result<()> {
+        let dir = self.path.parent().context("invalid credentials path")?;
+        std::fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        let tmp = dir.join(format!("{}.tmp", Uuid::new_v4()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        let result = (|| -> Result<()> {
+            serde_json::to_writer(&mut file, &Saved { url: self.url.clone(), credentials })?;
+            file.flush()?;
+            drop(file);
+            std::fs::rename(&tmp, &self.path)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+}
+
+#[async_trait]
+impl CredentialStore for FileStore {
+    async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
+        let data = match std::fs::read(&self.path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(AuthError::CredentialStoreError(error.to_string())),
+        };
+        let saved: Saved = serde_json::from_slice(&data).map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
+        Ok((saved.url == self.url).then_some(saved.credentials))
+    }
+
+    async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
+        self.save_file(credentials).map_err(|e| AuthError::CredentialStoreError(e.to_string()))
+    }
+
+    async fn clear(&self) -> std::result::Result<(), AuthError> {
+        if self.load().await?.is_some() {
+            remove_file(&self.path).map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    async fn acquire_refresh_guard(&self) -> std::result::Result<Option<rmcp::transport::auth::CredentialRefreshGuard>, AuthError> {
+        Ok(Some(rmcp::transport::auth::CredentialRefreshGuard::new(self.refresh_lock.clone().lock_owned().await)))
+    }
+}
+
+fn remove_file(path: &std::path::Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub fn remove(id: Uuid) -> Result<()> {
+    remove_file(&credential_path(id)?)
+}
+
+fn validate_url(url: &str) -> Result<()> {
+    let url = reqwest::Url::parse(url).context("invalid MCP URL")?;
+    if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+        bail!("OAuth requires an HTTPS MCP URL without embedded credentials");
+    }
+    Ok(())
+}
+
+pub async fn client(id: Uuid, url: &str) -> Result<AuthClient<reqwest_mcp::Client>> {
+    ensure_tls_provider();
+    validate_url(url)?;
+    let mut manager = AuthorizationManager::new(url).await?;
+    manager.set_credential_store(FileStore::new(id, url)?);
+    if !manager.initialize_from_store().await? {
+        bail!("Sign in to this integration in Settings.");
+    }
+    Ok(AuthClient::new(reqwest_mcp::Client::new(), manager))
+}
+
+pub async fn authorize(
+    id: Uuid,
+    url: &str,
+    client_id: &str,
+    show_url: impl FnOnce(String),
+) -> Result<()> {
+    ensure_tls_provider();
+    validate_url(url)?;
+    let manager = AuthorizationManager::new(url).await?;
+    authorize_with_manager(FileStore::new(id, url)?, client_id, manager, show_url).await
+}
+
+async fn authorize_with_manager(
+    store: FileStore,
+    client_id: &str,
+    mut manager: AuthorizationManager,
+    show_url: impl FnOnce(String),
+) -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await.context("could not start sign-in callback")?;
+    let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
+    manager.set_credential_store(store);
+    let mut state = OAuthState::Unauthorized(manager);
+    let mut request = AuthorizationRequest::new(&redirect).with_client_name("ATom");
+    if !client_id.trim().is_empty() {
+        request = request.with_preregistered_client(client_id.trim());
+    }
+    state.start_authorization(request).await?;
+    show_url(state.get_authorization_url().await?);
+    tokio::time::timeout(std::time::Duration::from_secs(300), async {
+        loop {
+            let (mut socket, _) = listener.accept().await?;
+            let mut buffer = Vec::new();
+            let read = async {
+                while buffer.len() < 8192 && !buffer.contains(&b'\n') {
+                    let mut chunk = [0; 1024];
+                    let n = socket.read(&mut chunk).await?;
+                    if n == 0 { break; }
+                    buffer.extend_from_slice(&chunk[..n]);
+                }
+                std::io::Result::Ok(())
+            };
+            if !matches!(tokio::time::timeout(std::time::Duration::from_secs(5), read).await, Ok(Ok(()))) {
+                continue;
+            }
+            let first_line = std::str::from_utf8(&buffer).unwrap_or("").lines().next().unwrap_or("");
+            let path = first_line.strip_prefix("GET ").and_then(|s| s.split_once(' ')).map(|(p, _)| p);
+            let Some(path) = path.filter(|p| p.starts_with("/callback?")) else {
+                let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                continue;
+            };
+            let callback = format!("http://127.0.0.1:{}{path}", listener.local_addr()?.port());
+            let result = state.handle_callback_url(&callback).await.map_err(|e| anyhow!("sign-in failed: {e}"));
+            let (status, body) = if result.is_ok() {
+                ("200 OK", "Sign-in completed. You can close this tab.")
+            } else {
+                ("400 Bad Request", "Sign-in failed. Return to ATom for details.")
+            };
+            let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = socket.write_all(response.as_bytes()).await;
+            return result;
+        }
+    }).await.context("sign-in timed out")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::oneshot;
+
+    async fn fake_server() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server_base = base.clone();
+        let exchanges = Arc::new(AtomicUsize::new(0));
+        let count = exchanges.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let base = server_base.clone();
+                let count = count.clone();
+                tokio::spawn(async move {
+                    let mut data = Vec::new();
+                    loop {
+                        let mut chunk = [0; 4096];
+                        let n = socket.read(&mut chunk).await.unwrap();
+                        if n == 0 { return; }
+                        data.extend_from_slice(&chunk[..n]);
+                        if let Some(end) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&data[..end]);
+                            let len = headers.lines().find_map(|line| {
+                                line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())
+                            }).unwrap_or(0);
+                            if data.len() >= end + 4 + len { break; }
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&data);
+                    let first = text.lines().next().unwrap();
+                    let (status, body) = if first.contains("/.well-known/oauth-protected-resource") {
+                        ("200 OK", serde_json::json!({"resource":format!("{base}/mcp"),"authorization_servers":[base],"scopes_supported":["mcp"]}).to_string())
+                    } else if first.contains("/.well-known/oauth-authorization-server") {
+                        ("200 OK", serde_json::json!({
+                            "issuer":base,
+                            "authorization_endpoint":format!("{base}/authorize"),
+                            "token_endpoint":format!("{base}/token"),
+                            "registration_endpoint":format!("{base}/register"),
+                            "response_types_supported":["code"],
+                            "grant_types_supported":["authorization_code","refresh_token"],
+                            "token_endpoint_auth_methods_supported":["none"],
+                            "code_challenge_methods_supported":["S256"]
+                        }).to_string())
+                    } else if first.starts_with("POST /register ") {
+                        let registration: serde_json::Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                        ("201 Created", serde_json::json!({
+                            "client_id": "test-client",
+                            "token_endpoint_auth_method": "none",
+                            "redirect_uris": registration["redirect_uris"]
+                        }).to_string())
+                    } else if first.starts_with("POST /token ") {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        ("200 OK", r#"{"access_token":"access","token_type":"Bearer","refresh_token":"refresh","expires_in":3600}"#.into())
+                    } else if first.starts_with("POST /mcp ") && text.to_ascii_lowercase().contains("authorization: bearer access") {
+                        let request: serde_json::Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                        match request["method"].as_str() {
+                            Some("initialize") => ("200 OK", serde_json::json!({
+                                "jsonrpc": "2.0", "id": request["id"],
+                                "result": {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                                    "serverInfo": {"name": "fake", "version": "1"}}
+                            }).to_string()),
+                            Some("tools/list") => ("200 OK", serde_json::json!({
+                                "jsonrpc": "2.0", "id": request["id"],
+                                "result": {"tools": [{"name": "test_tool", "inputSchema": {"type": "object"}}]}
+                            }).to_string()),
+                            _ => ("202 Accepted", String::new()),
+                        }
+                    } else {
+                        ("404 Not Found", "{}".into())
+                    };
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (base, exchanges, task)
+    }
+
+    fn test_store(url: &str) -> FileStore {
+        FileStore {
+            path: std::env::temp_dir().join(format!("atom-oauth-test-{}", Uuid::new_v4())).join("credentials.json"),
+            url: url.into(),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    #[tokio::test]
+    async fn authorization_persists_credentials_and_rejects_bad_state() {
+        ensure_tls_provider();
+        let (base, exchanges, server) = fake_server().await;
+        let url = format!("{base}/mcp");
+        let store = test_store(&url);
+        for valid in [false, true] {
+            let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
+            let (send, receive) = oneshot::channel();
+            let login_store = store.clone();
+            let task = tokio::spawn(async move {
+                authorize_with_manager(login_store, "", manager, |url| { let _ = send.send(url); }).await
+            });
+            let auth_url = match tokio::time::timeout(std::time::Duration::from_secs(10), receive).await.unwrap() {
+                Ok(url) => url,
+                Err(_) => panic!("could not start authorization: {:#}", task.await.unwrap().unwrap_err()),
+            };
+            let parsed = reqwest::Url::parse(&auth_url).unwrap();
+            let pairs: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+            assert_eq!(pairs.get("code_challenge_method").map(String::as_str), Some("S256"));
+            let state = if valid { pairs["state"].as_str() } else { "wrong-state" };
+            let mut callback = reqwest::Url::parse(&pairs["redirect_uri"]).unwrap();
+            callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", state);
+            let response = reqwest::get(callback).await.unwrap();
+            assert_eq!(response.status().is_success(), valid);
+            assert_eq!(task.await.unwrap().is_ok(), valid);
+            assert_eq!(exchanges.load(Ordering::SeqCst), usize::from(valid));
+        }
+        let mut saved = store.load().await.unwrap().unwrap();
+        assert!(saved.token_response.is_some());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&store.path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let other = FileStore { url: "https://different.example/mcp".into(), ..store.clone() };
+        assert!(other.load().await.unwrap().is_none());
+        other.clear().await.unwrap();
+        assert!(store.load().await.unwrap().is_some());
+        saved.token_received_at = Some(1);
+        store.save(saved).await.unwrap();
+        let mut manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
+        manager.set_credential_store(store.clone());
+        assert!(manager.initialize_from_store().await.unwrap());
+        use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+        use rmcp::transport::StreamableHttpClientTransport;
+        use rmcp::ServiceExt;
+        let transport = StreamableHttpClientTransport::with_client(
+            AuthClient::new(reqwest_mcp::Client::new(), manager),
+            StreamableHttpClientTransportConfig::with_uri(url.clone()),
+        );
+        let service = ().serve(transport).await.unwrap();
+        let tools = service.list_all_tools().await.unwrap();
+        assert_eq!(tools[0].name, "test_tool");
+        assert_eq!(exchanges.load(Ordering::SeqCst), 2, "expired access token should refresh");
+        remove_file(&store.path).unwrap();
+        std::fs::remove_dir(store.path.parent().unwrap()).unwrap();
+        server.abort();
+    }
+
+    #[test]
+    fn rejects_insecure_oauth_urls() {
+        assert!(validate_url("http://example.com/mcp").is_err());
+        assert!(validate_url("https://user:pass@example.com/mcp").is_err());
+        assert!(validate_url("https://example.com/mcp").is_ok());
+    }
+}

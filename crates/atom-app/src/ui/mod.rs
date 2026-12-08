@@ -17,6 +17,12 @@ pub struct ChatMessage {
     pub text: String,
 }
 
+struct SignIn {
+    id: Uuid,
+    attempt: Uuid,
+    url: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
@@ -38,6 +44,8 @@ pub struct AtomApp {
     registry_loading: bool,
     registry_append: bool,
     registry_error: Option<String>,
+    sign_in: Option<SignIn>,
+    sign_in_error: Option<String>,
     busy: bool,
     error: Option<String>,
     integrations: Vec<Integration>,
@@ -76,6 +84,8 @@ impl AtomApp {
             registry_loading: false,
             registry_append: false,
             registry_error: None,
+            sign_in: None,
+            sign_in_error: None,
             busy: false,
             error: None,
             integrations,
@@ -134,6 +144,10 @@ impl AtomApp {
                 Event::Integrations(statuses) => {
                     self.statuses = statuses.into_iter().map(|s| (s.id, s.state)).collect();
                 }
+                Event::IntegrationsRestored { integrations, error } => {
+                    self.integrations = integrations;
+                    self.error = Some(error);
+                }
                 Event::RegistryResults { request_id, result } if request_id == self.registry_request => {
                     self.registry_loading = false;
                     match result {
@@ -149,6 +163,17 @@ impl AtomApp {
                     }
                 }
                 Event::RegistryResults { .. } => {}
+                Event::IntegrationSignInUrl { id, attempt, url } => {
+                    if let Some(sign_in) = self.sign_in.as_mut().filter(|s| s.id == id && s.attempt == attempt) {
+                        sign_in.url = Some(url);
+                    }
+                }
+                Event::IntegrationSignInFinished { id, attempt, result } => {
+                    if self.sign_in.as_ref().is_some_and(|s| s.id == id && s.attempt == attempt) {
+                        self.sign_in = None;
+                        self.sign_in_error = result.err();
+                    }
+                }
             }
         }
     }

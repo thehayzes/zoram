@@ -124,12 +124,13 @@ impl Tools {
 /// Connects every enabled integration at once. Failures are reported per
 /// integration and never stop the others.
 pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationStatus>) {
+    crate::oauth::ensure_tls_provider();
     let attempts = join_all(integrations.iter().map(|integration| async move {
         if !integration.enabled {
             return (State::Disabled, None);
         }
         let timeout = if matches!(integration.kind, Kind::Browser) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
-        match tokio::time::timeout(timeout, connect_one(&integration.kind)).await {
+        match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id)).await {
             Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
             Ok(Err(error)) => (State::Failed(error), None),
             Err(_) => (State::Failed("timed out while connecting".into()), None),
@@ -178,7 +179,7 @@ impl Tools {
     }
 }
 
-async fn connect_one(kind: &Kind) -> Result<(Backend, Vec<ToolDef>), String> {
+async fn connect_one(kind: &Kind, id: uuid::Uuid) -> Result<(Backend, Vec<ToolDef>), String> {
     match kind {
         Kind::HomeAssistant { url, token } => {
             let ha = HomeAssistant::connect(url, token).await?;
@@ -210,6 +211,19 @@ async fn connect_one(kind: &Kind) -> Result<(Backend, Vec<ToolDef>), String> {
             let client = mcp_http(url, token).await?;
             let defs = list_mcp_tools(&client).await?;
             Ok((Backend::Mcp(Arc::new(client)), defs))
+        }
+        Kind::McpOAuth { url, .. } => {
+            use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+            use rmcp::transport::StreamableHttpClientTransport;
+            use rmcp::ServiceExt;
+            let client = crate::oauth::client(id, url).await.map_err(|e| format!("{e:#}"))?;
+            let transport = StreamableHttpClientTransport::with_client(
+                client,
+                StreamableHttpClientTransportConfig::with_uri(url.trim().to_owned()),
+            );
+            let service = ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
+            let defs = list_mcp_tools(&service).await?;
+            Ok((Backend::Mcp(Arc::new(service)), defs))
         }
     }
 }

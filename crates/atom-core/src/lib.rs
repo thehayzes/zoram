@@ -6,6 +6,7 @@ pub mod config;
 pub mod integrations;
 pub mod llm;
 pub mod memory;
+pub mod oauth;
 pub mod protocol;
 pub mod registry;
 pub mod tools;

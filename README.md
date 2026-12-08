@@ -32,14 +32,15 @@ Closing the window hides it; use the tray menu's Quit to exit.
 ## Integrations
 
 Click **Settings** at the top of the window. The integration store offers
-setup for Home Assistant, GitHub, Context7 and custom MCP servers; connected
+setup for Home Assistant, GitHub, Context7, Notion, Linear, Atlassian, Figma
+and custom MCP servers; connected
 integrations can be edited, disabled or deleted. Changes are saved and
 reconnected immediately. This is a starter catalog, not the full Claude
-marketplace; OAuth-only MCP servers are not yet supported.
+marketplace.
 The store can also search the public MCP Registry. Its community listings are
 not vetted by ATom; review each publisher's setup documentation and requested
-permissions. Listings requiring OAuth, custom HTTP headers, URL substitutions
-or local packages need manual setup.
+permissions. Listings requiring custom HTTP headers, URL substitutions or
+local packages need manual setup.
 
 - **Home Assistant:** enter your URL and a long-lived access token (HA profile
   → Security). ATom can list entities, read states and call services.
@@ -48,6 +49,14 @@ or local packages need manual setup.
   optional `KEY=value` environment lines.
 - **MCP server (remote URL):** a streamable-HTTP MCP endpoint with an optional
   bearer token.
+- **MCP server (OAuth):** enter the HTTPS MCP endpoint, save, then click
+  **Sign in** and open the sign-in link. ATom listens on a temporary local
+  loopback port for the OAuth callback. The server must support dynamic
+  client registration or accept a supplied public client ID; client secrets
+  and client ID metadata documents are not supported. OAuth credentials are
+  stored unencrypted in the config directory (`oauth/`, mode 0600 on Linux),
+  refreshed when supported, and removed when the integration is deleted.
+  Some services require administrator approval or restrict third-party clients.
 - **Computer control toggle:** lets ATom run shell commands, take screenshots (the
   model sees them, so it needs a vision-capable model), move the mouse, click,
   scroll, type and press shortcuts, as you. Off until enabled. By default

@@ -18,6 +18,7 @@ enum Fields {
     HomeAssistant { url: String, token: String },
     Stdio { command_line: String, env_text: String },
     Http { url: String, token: String },
+    OAuth { url: String, client_id: String },
     Computer { confirm: bool },
 }
 
@@ -34,6 +35,7 @@ impl Editor {
                 env_text: env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"),
             },
             Kind::McpHttp { url, token } => Fields::Http { url: url.clone(), token: token.clone() },
+            Kind::McpOAuth { url, client_id } => Fields::OAuth { url: url.clone(), client_id: client_id.clone() },
             Kind::Computer { confirm } => Fields::Computer { confirm: *confirm },
             Kind::Browser => unreachable!("browser is managed by its toggle"),
         };
@@ -51,6 +53,7 @@ impl Editor {
         let kind = match &self.fields {
             Fields::HomeAssistant { url, token } => Kind::HomeAssistant { url: url.trim().into(), token: token.trim().into() },
             Fields::Http { url, token } => Kind::McpHttp { url: url.trim().into(), token: token.trim().into() },
+            Fields::OAuth { url, client_id } => Kind::McpOAuth { url: url.trim().into(), client_id: client_id.trim().into() },
             Fields::Computer { confirm } => Kind::Computer { confirm: *confirm },
             Fields::Stdio { command_line, env_text } => {
                 let mut parts = split_command_line(command_line)?.into_iter();
@@ -84,6 +87,8 @@ enum Action {
     AskDelete(Uuid),
     CancelDelete,
     Delete(usize),
+    SignIn(Uuid),
+    CancelSignIn(Uuid, Uuid),
 }
 
 fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
@@ -132,6 +137,15 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     if ui.button("Edit").clicked() {
                         action = Some(Action::Edit(index));
                     }
+                    if matches!(integration.kind, Kind::McpOAuth { .. }) && integration.enabled {
+                        if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
+                            if ui.button("Cancel sign-in").clicked() {
+                                action = Some(Action::CancelSignIn(sign_in.id, sign_in.attempt));
+                            }
+                        } else if ui.add_enabled(app.sign_in.is_none(), egui::Button::new("Sign in")).clicked() {
+                            action = Some(Action::SignIn(integration.id));
+                        }
+                    }
                     if app.confirm_delete == Some(integration.id) {
                         if ui.button("Confirm delete").clicked() {
                             action = Some(Action::Delete(index));
@@ -143,7 +157,18 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         action = Some(Action::AskDelete(integration.id));
                     }
                 });
+                if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
+                    if let Some(url) = &sign_in.url {
+                        ui.hyperlink_to("Open sign-in page", url);
+                        ui.weak("Approve access in your browser, then return to ATom.");
+                    } else {
+                        ui.label("Preparing sign-in…");
+                    }
+                }
             });
+        }
+        if let Some(error) = &app.sign_in_error {
+            ui.colored_label(theme::ERROR, format!("Sign-in: {error}"));
         }
     });
 
@@ -160,6 +185,13 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             app.confirm_delete = None;
             app.apply_integrations();
         }
+        Some(Action::SignIn(id)) => {
+            let attempt = Uuid::new_v4();
+            app.sign_in = Some(super::SignIn { id, attempt, url: None });
+            app.sign_in_error = None;
+            app.agent.send(Command::SignInIntegration { id, attempt });
+        }
+        Some(Action::CancelSignIn(id, attempt)) => app.agent.send(Command::CancelIntegrationSignIn { id, attempt }),
         None => {}
     }
 }
@@ -194,10 +226,15 @@ fn registry_store(ui: &mut egui::Ui, app: &mut AtomApp) {
             }
             match entry.remote.as_deref() {
                 Some(url) if url.starts_with("https://") && !url.contains(['{', '}']) && !entry.has_headers => {
-                    ui.weak("Remote MCP; bearer-token authentication only. OAuth is not supported.");
+                    ui.weak("Remote MCP. Choose the authentication method documented by the publisher.");
                     if ui.button("Set up remote").clicked() {
                         let mut editor = Editor::blank(&entry.title, Fields::Http { url: url.into(), token: String::new() });
                         editor.instructions = format!("Review {} and its publisher instructions before connecting. Enter a bearer token if required. OAuth sign-in is not supported.", entry.name);
+                        app.editor = Some(editor);
+                    }
+                    if ui.button("Set up with OAuth").clicked() {
+                        let mut editor = Editor::blank(&entry.title, Fields::OAuth { url: url.into(), client_id: String::new() });
+                        editor.instructions = format!("Review {} and its publisher instructions before connecting. Save, then select Sign in. Dynamic client registration or a public client ID is required.", entry.name);
                         app.editor = Some(editor);
                     }
                 }
@@ -319,7 +356,12 @@ fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
         ("Home Assistant", "Create a long-lived access token in Home Assistant under your profile, then enter your server URL and token.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
         ("GitHub", "Create a GitHub personal access token with only the permissions you need. Paste it below. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
         ("Context7", "Connect to Context7's hosted MCP server for library documentation. Visit https://context7.com/ for account and API key details.", Fields::Http { url: "https://mcp.context7.com/mcp".into(), token: String::new() }),
-        ("Custom remote MCP", "Enter a streamable HTTP MCP URL and an optional bearer token. OAuth-only services are not supported.", Fields::Http { url: String::new(), token: String::new() }),
+        ("Notion", "Save, then select Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", Fields::OAuth { url: "https://mcp.notion.com/mcp".into(), client_id: String::new() }),
+        ("Linear", "Save, then select Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", Fields::OAuth { url: "https://mcp.linear.app/mcp".into(), client_id: String::new() }),
+        ("Atlassian", "Save, then select Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", Fields::OAuth { url: "https://mcp.atlassian.com/v2/mcp".into(), client_id: String::new() }),
+        ("Figma", "Save, then select Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", Fields::OAuth { url: "https://mcp.figma.com/mcp".into(), client_id: String::new() }),
+        ("Custom remote MCP", "Enter a streamable HTTP MCP URL and an optional bearer token.", Fields::Http { url: String::new(), token: String::new() }),
+        ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL, save, then select Sign in. Dynamic registration or a public client ID is required.", Fields::OAuth { url: String::new(), client_id: String::new() }),
         ("Custom local MCP", "Install the server's prerequisites and enter its command and environment variables as instructed by its provider.", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
     ]
 }
@@ -388,6 +430,11 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "Bearer token", |ui| {
                     ui.add(egui::TextEdit::singleline(token).password(true).hint_text("optional"))
                 });
+            }
+            Fields::OAuth { url, client_id } => {
+                field(ui, "HTTPS MCP URL", |ui| ui.text_edit_singleline(url));
+                field(ui, "Public client ID (optional)", |ui| ui.text_edit_singleline(client_id));
+                ui.weak("Leave the client ID blank for servers that support dynamic client registration. Save, then select Sign in. Tokens are stored unencrypted in ATom's config directory.");
             }
         }
         ui.checkbox(&mut editor.enabled, "Enabled");
