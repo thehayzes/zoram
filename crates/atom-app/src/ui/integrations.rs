@@ -18,7 +18,7 @@ enum Fields {
     HomeAssistant { url: String, token: String },
     Stdio { command_line: String, env_text: String },
     Http { url: String, token: String },
-    OAuth { url: String, client_id: String },
+    OAuth { url: String, client_id: String, client_secret: String, scopes: String, callback_port: String },
     Computer { confirm: bool },
 }
 
@@ -35,7 +35,10 @@ impl Editor {
                 env_text: env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"),
             },
             Kind::McpHttp { url, token } => Fields::Http { url: url.clone(), token: token.clone() },
-            Kind::McpOAuth { url, client_id } => Fields::OAuth { url: url.clone(), client_id: client_id.clone() },
+            Kind::McpOAuth { url, client_id, client_secret, scopes, callback_port } => Fields::OAuth {
+                url: url.clone(), client_id: client_id.clone(), client_secret: client_secret.clone(),
+                scopes: scopes.join(" "), callback_port: callback_port.map(|p| p.to_string()).unwrap_or_default(),
+            },
             Kind::Computer { confirm } => Fields::Computer { confirm: *confirm },
             Kind::Browser => unreachable!("browser is managed by its toggle"),
         };
@@ -53,7 +56,13 @@ impl Editor {
         let kind = match &self.fields {
             Fields::HomeAssistant { url, token } => Kind::HomeAssistant { url: url.trim().into(), token: token.trim().into() },
             Fields::Http { url, token } => Kind::McpHttp { url: url.trim().into(), token: token.trim().into() },
-            Fields::OAuth { url, client_id } => Kind::McpOAuth { url: url.trim().into(), client_id: client_id.trim().into() },
+            Fields::OAuth { url, client_id, client_secret, scopes, callback_port } => Kind::McpOAuth {
+                url: url.trim().into(), client_id: client_id.trim().into(), client_secret: client_secret.trim().into(),
+                scopes: scopes.split_whitespace().map(str::to_owned).collect(),
+                callback_port: if callback_port.trim().is_empty() { None } else {
+                    Some(callback_port.trim().parse().map_err(|_| "Enter a callback port between 1 and 65535.")?)
+                },
+            },
             Fields::Computer { confirm } => Kind::Computer { confirm: *confirm },
             Fields::Stdio { command_line, env_text } => {
                 let mut parts = split_command_line(command_line)?.into_iter();
@@ -101,7 +110,13 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         ui.separator();
         ui.heading("Integration store");
         ui.label("Choose a service for setup instructions. Custom MCP servers are available below.");
+        ui.weak("MCP integrations may read or change your data without per-action approval. Review permissions before connecting.");
+        ui.add(egui::TextEdit::singleline(&mut app.catalog_query).hint_text("Search integrations"));
+        let query = app.catalog_query.trim().to_lowercase();
         for (name, instructions, fields) in catalog() {
+            if !name.to_lowercase().contains(&query) {
+                continue;
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.strong(name);
                 if ui.button("Set up").clicked() {
@@ -229,11 +244,11 @@ fn registry_store(ui: &mut egui::Ui, app: &mut AtomApp) {
                     ui.weak("Remote MCP. Choose the authentication method documented by the publisher.");
                     if ui.button("Set up remote").clicked() {
                         let mut editor = Editor::blank(&entry.title, Fields::Http { url: url.into(), token: String::new() });
-                        editor.instructions = format!("Review {} and its publisher instructions before connecting. Enter a bearer token if required. OAuth sign-in is not supported.", entry.name);
+                        editor.instructions = format!("Review {} and its publisher instructions before connecting. Enter a bearer token if required; use the separate OAuth option for OAuth sign-in.", entry.name);
                         app.editor = Some(editor);
                     }
                     if ui.button("Set up with OAuth").clicked() {
-                        let mut editor = Editor::blank(&entry.title, Fields::OAuth { url: url.into(), client_id: String::new() });
+                        let mut editor = Editor::blank(&entry.title, oauth_fields(url));
                         editor.instructions = format!("Review {} and its publisher instructions before connecting. Save, then select Sign in. Dynamic client registration or a public client ID is required.", entry.name);
                         app.editor = Some(editor);
                     }
@@ -351,17 +366,37 @@ fn set_control(app: &mut AtomApp, enabled: bool, computer: bool) {
     app.apply_integrations();
 }
 
+fn oauth_fields(url: &str) -> Fields {
+    Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: String::new(), callback_port: String::new() }
+}
+
+fn google_fields(url: &str, scopes: &str) -> Fields {
+    Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: scopes.into(), callback_port: "8719".into() }
+}
+
 fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
     vec![
         ("Home Assistant", "Create a long-lived access token in Home Assistant under your profile, then enter your server URL and token.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
         ("GitHub", "Create a GitHub personal access token with only the permissions you need. Paste it below. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
         ("Context7", "Connect to Context7's hosted MCP server for library documentation. Visit https://context7.com/ for account and API key details.", Fields::Http { url: "https://mcp.context7.com/mcp".into(), token: String::new() }),
-        ("Notion", "Save, then select Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", Fields::OAuth { url: "https://mcp.notion.com/mcp".into(), client_id: String::new() }),
-        ("Linear", "Save, then select Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", Fields::OAuth { url: "https://mcp.linear.app/mcp".into(), client_id: String::new() }),
-        ("Atlassian", "Save, then select Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", Fields::OAuth { url: "https://mcp.atlassian.com/v2/mcp".into(), client_id: String::new() }),
-        ("Figma", "Save, then select Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", Fields::OAuth { url: "https://mcp.figma.com/mcp".into(), client_id: String::new() }),
+        ("Notion", "Save, then select Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields("https://mcp.notion.com/mcp")),
+        ("Linear", "Save, then select Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields("https://mcp.linear.app/mcp")),
+        ("Atlassian", "Save, then select Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields("https://mcp.atlassian.com/v2/mcp")),
+        ("Figma", "Save, then select Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields("https://mcp.figma.com/mcp")),
+        ("Google Drive and Docs", "Google Workspace MCP is a developer preview. Enroll your account, enable the Drive and Drive MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing Drive files, including Docs; available operations depend on Google's MCP server. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://drivemcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/drive")),
+        ("Google Sheets", "Google Workspace MCP is a developer preview. Enroll your account, enable the Sheets and Sheets MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing spreadsheets. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
+        ("Gmail", "Google Workspace MCP is a developer preview. Enroll your account, enable the Gmail and Gmail MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. These scopes permit reading and modifying email and composing or sending messages. See https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server", google_fields("https://gmailmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
+        ("Google Calendar", "Google Workspace MCP is a developer preview. Enroll your account, enable the Calendar and Calendar MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing calendars. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://calendarmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/calendar")),
+        ("Cloudflare", "Save, then sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields("https://mcp.cloudflare.com/mcp")),
+        ("Stripe", "Save, then sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields("https://mcp.stripe.com")),
+        ("Intercom", "Save, then sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields("https://mcp.intercom.com/mcp")),
+        ("Vercel", "Save, then sign in and review the granted permissions. Actions can affect deployments and production resources. See https://github.com/vercel/vercel-mcp-overview", oauth_fields("https://mcp.vercel.com")),
+        ("Supabase", "Save, then sign in and review permissions. Actions can affect databases and production resources. See https://github.com/supabase/mcp", oauth_fields("https://mcp.supabase.com/mcp")),
+        ("Postman", "Save, then sign in and authorize access. This is Postman's minimal endpoint; the EU server has different authentication requirements. See https://github.com/postmanlabs/postman-mcp-server", oauth_fields("https://mcp.postman.com/minimal")),
+        ("Sentry", "Save, then sign in and review the permissions requested. See https://docs.sentry.io/product/sentry-mcp/", oauth_fields("https://mcp.sentry.dev/mcp")),
+        ("Neon", "Save, then sign in and review the permissions. Database operations can change data; avoid production use without careful review. See https://github.com/neondatabase/mcp-server-neon", oauth_fields("https://mcp.neon.tech/mcp")),
         ("Custom remote MCP", "Enter a streamable HTTP MCP URL and an optional bearer token.", Fields::Http { url: String::new(), token: String::new() }),
-        ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL, save, then select Sign in. Dynamic registration or a public client ID is required.", Fields::OAuth { url: String::new(), client_id: String::new() }),
+        ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL, save, then select Sign in. Dynamic registration or a pre-registered client ID is required.", oauth_fields("")),
         ("Custom local MCP", "Install the server's prerequisites and enter its command and environment variables as instructed by its provider.", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
     ]
 }
@@ -431,10 +466,13 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                     ui.add(egui::TextEdit::singleline(token).password(true).hint_text("optional"))
                 });
             }
-            Fields::OAuth { url, client_id } => {
+            Fields::OAuth { url, client_id, client_secret, scopes, callback_port } => {
                 field(ui, "HTTPS MCP URL", |ui| ui.text_edit_singleline(url));
-                field(ui, "Public client ID (optional)", |ui| ui.text_edit_singleline(client_id));
-                ui.weak("Leave the client ID blank for servers that support dynamic client registration. Save, then select Sign in. Tokens are stored unencrypted in ATom's config directory.");
+                field(ui, "Client ID (optional)", |ui| ui.text_edit_singleline(client_id));
+                field(ui, "Client secret (optional)", |ui| ui.add(egui::TextEdit::singleline(client_secret).password(true)));
+                field(ui, "Scopes (space-separated, optional)", |ui| ui.text_edit_singleline(scopes));
+                field(ui, "Callback port (optional)", |ui| ui.text_edit_singleline(callback_port));
+                ui.weak("Leave the client ID blank for dynamic registration. A fixed callback uses http://localhost:PORT/callback. Save, then select Sign in. Secrets and tokens are stored unencrypted in ATom's config directory.");
             }
         }
         ui.checkbox(&mut editor.enabled, "Enabled");
@@ -562,5 +600,20 @@ mod tests {
             },
         );
         assert_eq!(Editor::from(&original).build().unwrap(), original);
+    }
+
+    #[test]
+    fn oauth_editor_preserves_options_and_rejects_bad_ports() {
+        let original = Integration::new("Google", Kind::McpOAuth {
+            url: "https://example.com/mcp".into(), client_id: "client".into(),
+            client_secret: "secret".into(), scopes: vec!["read".into(), "write".into()],
+            callback_port: Some(8719),
+        });
+        let mut editor = Editor::from(&original);
+        assert_eq!(editor.build().unwrap(), original);
+        if let Fields::OAuth { callback_port, .. } = &mut editor.fields {
+            *callback_port = "0".into();
+        }
+        assert!(editor.build().is_err());
     }
 }

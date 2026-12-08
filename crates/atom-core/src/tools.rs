@@ -212,11 +212,11 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid) -> Result<(Backend, Vec<ToolDe
             let defs = list_mcp_tools(&client).await?;
             Ok((Backend::Mcp(Arc::new(client)), defs))
         }
-        Kind::McpOAuth { url, .. } => {
+        Kind::McpOAuth { url, client_secret, .. } => {
             use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
             use rmcp::transport::StreamableHttpClientTransport;
             use rmcp::ServiceExt;
-            let client = crate::oauth::client(id, url).await.map_err(|e| format!("{e:#}"))?;
+            let client = crate::oauth::client(id, url, client_secret).await.map_err(|e| format!("{e:#}"))?;
             let transport = StreamableHttpClientTransport::with_client(
                 client,
                 StreamableHttpClientTransportConfig::with_uri(url.trim().to_owned()),

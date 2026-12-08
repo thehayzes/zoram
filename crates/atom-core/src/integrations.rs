@@ -45,6 +45,12 @@ pub enum Kind {
         url: String,
         #[serde(default)]
         client_id: String,
+        #[serde(default)]
+        client_secret: String,
+        #[serde(default)]
+        scopes: Vec<String>,
+        #[serde(default)]
+        callback_port: Option<u16>,
     },
     /// Lets the model run commands and control this computer's screen,
     /// mouse and keyboard.
@@ -101,10 +107,16 @@ impl Integration {
                     return Err("Enter the MCP server URL.".into());
                 }
             }
-            Kind::McpOAuth { url, .. } => {
+            Kind::McpOAuth { url, client_id, client_secret, callback_port, .. } => {
                 let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "Enter a valid HTTPS MCP URL.")?;
                 if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
                     return Err("OAuth requires an HTTPS MCP URL without embedded credentials.".into());
+                }
+                if !client_secret.is_empty() && client_id.trim().is_empty() {
+                    return Err("A client secret requires a client ID.".into());
+                }
+                if *callback_port == Some(0) {
+                    return Err("The callback port must be between 1 and 65535.".into());
                 }
             }
             Kind::Computer { .. } | Kind::Browser => {}
@@ -132,18 +144,34 @@ pub fn load() -> Result<Vec<Integration>> {
 
 pub fn save(integrations: &[Integration]) -> Result<()> {
     let path = path().context("no config directory available")?;
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&path, serde_json::to_string_pretty(integrations)?)
-        .with_context(|| format!("writing {}", path.display()))?;
-    // The file holds access tokens.
+    save_at(&path, integrations)
+}
+
+fn save_at(path: &std::path::Path, integrations: &[Integration]) -> Result<()> {
+    let dir = path.parent().context("invalid integrations path")?;
+    std::fs::create_dir_all(dir)?;
+    let json = serde_json::to_vec_pretty(integrations)?;
+    let tmp = dir.join(format!(".integrations-{}.tmp", Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(())
+    let mut file = options.open(&tmp)?;
+    let result = (|| -> Result<()> {
+        use std::io::Write;
+        file.write_all(&json)?;
+        file.flush()?;
+        drop(file);
+        std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -177,7 +205,7 @@ mod tests {
                 },
             ),
             Integration::new("Remote", Kind::McpHttp { url: "https://x/mcp".into(), token: String::new() }),
-            Integration::new("OAuth", Kind::McpOAuth { url: "https://x/mcp".into(), client_id: String::new() }),
+            Integration::new("OAuth", Kind::McpOAuth { url: "https://x/mcp".into(), client_id: "client".into(), client_secret: "secret".into(), scopes: vec!["read".into(), "write".into()], callback_port: Some(8719) }),
             Integration::new("Computer", Kind::Computer { confirm: false }),
             Integration::new("Browser", Kind::Browser),
         ];
@@ -193,10 +221,29 @@ mod tests {
     }
 
     #[test]
+    fn older_oauth_config_uses_compatible_defaults() {
+        let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"OAuth","enabled":true,"type":"mcp_o_auth","url":"https://x/mcp","client_id":"client"}"#;
+        let item: Integration = serde_json::from_str(json).unwrap();
+        assert_eq!(item.kind, Kind::McpOAuth { url: "https://x/mcp".into(), client_id: "client".into(), client_secret: String::new(), scopes: vec![], callback_port: None });
+    }
+
+    #[test]
     fn validation_catches_missing_fields() {
         let ha = Integration::new("Home", Kind::HomeAssistant { url: "http://ha".into(), token: " ".into() });
         assert!(ha.validate().is_err());
         let stdio = Integration::new("", Kind::McpStdio { command: "x".into(), args: vec![], env: Default::default() });
         assert!(stdio.validate().is_err());
+    }
+
+    #[test]
+    fn saving_tokens_restricts_permissions() {
+        let path = std::env::temp_dir().join(format!("atom-integrations-test-{}.json", Uuid::new_v4()));
+        save_at(&path, &[Integration::new("remote", Kind::McpHttp { url: "https://x/mcp".into(), token: "secret".into() })]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

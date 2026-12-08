@@ -3,7 +3,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use rmcp::transport::auth::{
     AuthClient, AuthError, AuthorizationManager, AuthorizationRequest, CredentialStore,
-    OAuthState, StoredCredentials,
+    OAuthClientConfig, OAuthState, StoredCredentials,
 };
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -126,45 +126,77 @@ fn validate_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn client(id: Uuid, url: &str) -> Result<AuthClient<reqwest_mcp::Client>> {
+pub async fn client(id: Uuid, url: &str, client_secret: &str) -> Result<AuthClient<reqwest_mcp::Client>> {
     ensure_tls_provider();
     validate_url(url)?;
-    let mut manager = AuthorizationManager::new(url).await?;
-    manager.set_credential_store(FileStore::new(id, url)?);
+    let manager = AuthorizationManager::new(url).await?;
+    let manager = restore_manager(FileStore::new(id, url)?, client_secret, manager).await?;
+    Ok(AuthClient::new(reqwest_mcp::Client::new(), manager))
+}
+
+async fn restore_manager(store: FileStore, client_secret: &str, mut manager: AuthorizationManager) -> Result<AuthorizationManager> {
+    let url = store.url.clone();
+    let saved = store.load().await?;
+    manager.set_credential_store(store);
     if !manager.initialize_from_store().await? {
         bail!("Sign in to this integration in Settings.");
     }
-    Ok(AuthClient::new(reqwest_mcp::Client::new(), manager))
+    if !client_secret.is_empty() {
+        let client_id = saved.context("OAuth client credentials are missing")?.client_id;
+        manager.configure_client(OAuthClientConfig::new(client_id, url).with_client_secret(client_secret))?;
+    }
+    Ok(manager)
 }
 
 pub async fn authorize(
     id: Uuid,
     url: &str,
     client_id: &str,
+    client_secret: &str,
+    scopes: &[String],
+    callback_port: Option<u16>,
     show_url: impl FnOnce(String),
 ) -> Result<()> {
     ensure_tls_provider();
     validate_url(url)?;
     let manager = AuthorizationManager::new(url).await?;
-    authorize_with_manager(FileStore::new(id, url)?, client_id, manager, show_url).await
+    authorize_with_manager(FileStore::new(id, url)?, client_id, client_secret, scopes, callback_port, manager, show_url).await
 }
 
 async fn authorize_with_manager(
     store: FileStore,
     client_id: &str,
+    client_secret: &str,
+    scopes: &[String],
+    callback_port: Option<u16>,
     mut manager: AuthorizationManager,
     show_url: impl FnOnce(String),
 ) -> Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:0").await.context("could not start sign-in callback")?;
-    let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
+    let listener = TcpListener::bind(("127.0.0.1", callback_port.unwrap_or(0))).await
+        .context("could not start sign-in callback; check whether the callback port is already in use")?;
+    let host = if callback_port.is_some() { "localhost" } else { "127.0.0.1" };
+    let redirect = format!("http://{host}:{}/callback", listener.local_addr()?.port());
+    let google = reqwest::Url::parse(&store.url).ok().and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|host| matches!(host.as_str(), "drivemcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com"));
     manager.set_credential_store(store);
     let mut state = OAuthState::Unauthorized(manager);
     let mut request = AuthorizationRequest::new(&redirect).with_client_name("ATom");
     if !client_id.trim().is_empty() {
         request = request.with_preregistered_client(client_id.trim());
     }
+    if !client_secret.is_empty() {
+        request = request.with_client_secret(client_secret);
+    }
+    if !scopes.is_empty() {
+        request = request.with_scopes(scopes.to_vec());
+    }
     state.start_authorization(request).await?;
-    show_url(state.get_authorization_url().await?);
+    let auth_url = state.get_authorization_url().await?;
+    let mut auth_url = reqwest::Url::parse(&auth_url)?;
+    if google && auth_url.host_str() == Some("accounts.google.com") {
+        auth_url.query_pairs_mut().append_pair("access_type", "offline").append_pair("prompt", "consent");
+    }
+    show_url(auth_url.into());
     tokio::time::timeout(std::time::Duration::from_secs(300), async {
         loop {
             let (mut socket, _) = listener.accept().await?;
@@ -245,7 +277,7 @@ mod tests {
                             "registration_endpoint":format!("{base}/register"),
                             "response_types_supported":["code"],
                             "grant_types_supported":["authorization_code","refresh_token"],
-                            "token_endpoint_auth_methods_supported":["none"],
+                            "token_endpoint_auth_methods_supported":["none","client_secret_post"],
                             "code_challenge_methods_supported":["S256"]
                         }).to_string())
                     } else if first.starts_with("POST /register ") {
@@ -257,7 +289,11 @@ mod tests {
                         }).to_string())
                     } else if first.starts_with("POST /token ") {
                         count.fetch_add(1, Ordering::SeqCst);
-                        ("200 OK", r#"{"access_token":"access","token_type":"Bearer","refresh_token":"refresh","expires_in":3600}"#.into())
+                        if text.contains("client_id=pre-client") && !text.contains("client_secret=test-secret") {
+                            ("401 Unauthorized", r#"{"error":"invalid_client"}"#.into())
+                        } else {
+                            ("200 OK", r#"{"access_token":"access","token_type":"Bearer","refresh_token":"refresh","expires_in":3600}"#.into())
+                        }
                     } else if first.starts_with("POST /mcp ") && text.to_ascii_lowercase().contains("authorization: bearer access") {
                         let request: serde_json::Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
                         match request["method"].as_str() {
@@ -302,7 +338,7 @@ mod tests {
             let (send, receive) = oneshot::channel();
             let login_store = store.clone();
             let task = tokio::spawn(async move {
-                authorize_with_manager(login_store, "", manager, |url| { let _ = send.send(url); }).await
+                authorize_with_manager(login_store, "", "", &[], None, manager, |url| { let _ = send.send(url); }).await
             });
             let auth_url = match tokio::time::timeout(std::time::Duration::from_secs(10), receive).await.unwrap() {
                 Ok(url) => url,
@@ -319,6 +355,7 @@ mod tests {
             assert_eq!(task.await.unwrap().is_ok(), valid);
             assert_eq!(exchanges.load(Ordering::SeqCst), usize::from(valid));
         }
+
         let mut saved = store.load().await.unwrap().unwrap();
         assert!(saved.token_response.is_some());
         #[cfg(unix)]
@@ -346,6 +383,53 @@ mod tests {
         let tools = service.list_all_tools().await.unwrap();
         assert_eq!(tools[0].name, "test_tool");
         assert_eq!(exchanges.load(Ordering::SeqCst), 2, "expired access token should refresh");
+        remove_file(&store.path).unwrap();
+        std::fs::remove_dir(store.path.parent().unwrap()).unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn confidential_client_uses_fixed_callback_and_refreshes() {
+        ensure_tls_provider();
+        let (base, exchanges, server) = fake_server().await;
+        let url = format!("{base}/mcp");
+        let store = test_store(&url);
+        let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = reserved.local_addr().unwrap().port();
+        let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
+        let occupied = authorize_with_manager(store.clone(), "pre-client", "test-secret", &[], Some(port), manager, |_| {}).await;
+        assert!(format!("{:#}", occupied.unwrap_err()).contains("callback port"));
+        drop(reserved);
+        let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
+        let (send, receive) = oneshot::channel();
+        let login_store = store.clone();
+        let task = tokio::spawn(async move {
+            authorize_with_manager(login_store, "pre-client", "test-secret", &["specific-scope".into()], Some(port), manager, |url| { let _ = send.send(url); }).await
+        });
+        let auth_url = receive.await.unwrap();
+        let parsed = reqwest::Url::parse(&auth_url).unwrap();
+        let pairs: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
+        assert_eq!(pairs["redirect_uri"], format!("http://localhost:{port}/callback"));
+        assert_eq!(pairs["scope"], "specific-scope");
+        let mut callback = reqwest::Url::parse(&format!("http://127.0.0.1:{port}/callback")).unwrap();
+        callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", &pairs["state"]);
+        assert!(reqwest::get(callback).await.unwrap().status().is_success());
+        task.await.unwrap().unwrap();
+        let mut saved = store.load().await.unwrap().unwrap();
+        saved.token_received_at = Some(1);
+        store.save(saved).await.unwrap();
+        let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
+        let manager = restore_manager(store.clone(), "test-secret", manager).await.unwrap();
+        use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+        use rmcp::transport::StreamableHttpClientTransport;
+        use rmcp::ServiceExt;
+        let transport = StreamableHttpClientTransport::with_client(
+            AuthClient::new(reqwest_mcp::Client::new(), manager),
+            StreamableHttpClientTransportConfig::with_uri(url),
+        );
+        let service = ().serve(transport).await.unwrap();
+        assert_eq!(service.list_all_tools().await.unwrap()[0].name, "test_tool");
+        assert_eq!(exchanges.load(Ordering::SeqCst), 2);
         remove_file(&store.path).unwrap();
         std::fs::remove_dir(store.path.parent().unwrap()).unwrap();
         server.abort();

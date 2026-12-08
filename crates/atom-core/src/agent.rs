@@ -143,9 +143,10 @@ impl Agent {
             self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Sign-in cancelled because settings changed.".into()) });
         }
         for old in &self.integrations {
-            if let crate::Kind::McpOAuth { url, .. } = &old.kind {
+            if let crate::Kind::McpOAuth { url, client_id, client_secret, scopes, .. } = &old.kind {
                 let same_server = integrations.iter().any(|i| {
-                    i.id == old.id && matches!(&i.kind, crate::Kind::McpOAuth { url: new_url, .. } if new_url == url)
+                    i.id == old.id && matches!(&i.kind, crate::Kind::McpOAuth { url: new_url, client_id: new_id, client_secret: new_secret, scopes: new_scopes, .. }
+                        if new_url == url && new_id == client_id && new_secret == client_secret && new_scopes == scopes)
                 });
                 if same_server { continue; }
                 if let Err(error) = crate::oauth::remove(old.id) {
@@ -228,14 +229,14 @@ impl Agent {
                     self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Integration is missing or disabled.".into()) });
                     return;
                 };
-                let crate::Kind::McpOAuth { url, client_id } = &integration.kind else {
+                let crate::Kind::McpOAuth { url, client_id, client_secret, scopes, callback_port } = &integration.kind else {
                     self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("This integration does not use OAuth.".into()) });
                     return;
                 };
-                let (url, client_id, emitter, done) =
-                    (url.clone(), client_id.clone(), self.emitter.clone(), self.sign_in_done.clone());
+                let (url, client_id, client_secret, scopes, callback_port, emitter, done) =
+                    (url.clone(), client_id.clone(), client_secret.clone(), scopes.clone(), *callback_port, self.emitter.clone(), self.sign_in_done.clone());
                 let task = tokio::spawn(async move {
-                    let result = crate::oauth::authorize(id, &url, &client_id, |url| {
+                    let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, |url| {
                         emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
                     }).await.map_err(|error| format!("{error:#}"));
                     let _ = done.send((id, attempt, result));

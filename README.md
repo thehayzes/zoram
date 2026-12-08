@@ -32,15 +32,17 @@ Closing the window hides it; use the tray menu's Quit to exit.
 ## Integrations
 
 Click **Settings** at the top of the window. The integration store offers
-setup for Home Assistant, GitHub, Context7, Notion, Linear, Atlassian, Figma
-and custom MCP servers; connected
-integrations can be edited, disabled or deleted. Changes are saved and
-reconnected immediately. This is a starter catalog, not the full Claude
-marketplace.
+setup for Home Assistant, GitHub, Google Workspace, Notion, Linear, Atlassian,
+Figma and other services, as well as custom MCP servers. Connected integrations
+can be edited, disabled or deleted. Changes are saved and reconnected
+immediately. This is not the full Claude marketplace; real provider sign-in
+and availability depend on each service.
 The store can also search the public MCP Registry. Its community listings are
 not vetted by ATom; review each publisher's setup documentation and requested
 permissions. Listings requiring custom HTTP headers, URL substitutions or
-local packages need manual setup.
+local packages need manual setup. MCP tools can read or change data with the
+permissions you grant them; unlike browser actions, they do not ask for
+approval for each action.
 
 - **Home Assistant:** enter your URL and a long-lived access token (HA profile
   → Security). ATom can list entities, read states and call services.
@@ -51,12 +53,23 @@ local packages need manual setup.
   bearer token.
 - **MCP server (OAuth):** enter the HTTPS MCP endpoint, save, then click
   **Sign in** and open the sign-in link. ATom listens on a temporary local
-  loopback port for the OAuth callback. The server must support dynamic
-  client registration or accept a supplied public client ID; client secrets
-  and client ID metadata documents are not supported. OAuth credentials are
+  loopback port for the OAuth callback, or an optional fixed port using
+  `http://localhost:PORT/callback`. The server must support dynamic client
+  registration or accept a supplied client ID. Client secrets and explicit
+  scopes can be entered if required; client ID metadata documents are not
+  supported. OAuth credentials are
   stored unencrypted in the config directory (`oauth/`, mode 0600 on Linux),
   refreshed when supported, and removed when the integration is deleted.
   Some services require administrator approval or restrict third-party clients.
+- **Google Workspace:** the Drive, Sheets, Gmail and Calendar MCP servers are
+  in Google's developer preview. Enroll the account, enable each product API
+  and its MCP API, configure the consent screen and requested scopes, and
+  create an AI-agent OAuth web client with
+  `http://localhost:8719/callback` registered. Enter its ID and secret in
+  each integration's settings. The default scopes grant write access; adjust
+  them before signing in if you only need read access. Google Drive's MCP
+  server determines which Docs operations are available. See
+  [Google's setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
 - **Computer control toggle:** lets ATom run shell commands, take screenshots (the
   model sees them, so it needs a vision-capable model), move the mouse, click,
   scroll, type and press shortcuts, as you. Off until enabled. By default
@@ -74,8 +87,9 @@ local packages need manual setup.
   request to ten model/tool rounds.
 
 Integrations are stored in `integrations.json` next to `config.toml` (mode
-0600 on Linux, since it holds tokens). Tool names the model sees are prefixed
-with the integration name.
+0600 on Linux, since it holds tokens and OAuth client secrets). These secrets
+are not encrypted. Tool names the model sees are prefixed with the
+integration name.
 
 ## Preferences and memory
 
