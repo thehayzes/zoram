@@ -18,7 +18,7 @@ cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$app/Contents/Info.plist"
 lipo -create target/aarch64-apple-darwin/release/atom target/x86_64-apple-darwin/release/atom \
     -output "$app/Contents/MacOS/atom"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/atom"
+lipo "$app/Contents/MacOS/atom" -verify_arch arm64 x86_64
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" crates/atom-app/assets/icon.png --out "$work/icon.iconset/icon_${size}x${size}.png" >/dev/null
     double=$((size * 2))
