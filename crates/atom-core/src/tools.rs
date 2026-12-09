@@ -124,6 +124,10 @@ impl Tools {
 /// Connects every enabled integration at once. Failures are reported per
 /// integration and never stop the others.
 pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationStatus>) {
+    connect_with_notes(integrations, crate::memory::Notes::default_dir()).await
+}
+
+async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std::path::PathBuf>) -> (Tools, Vec<IntegrationStatus>) {
     crate::oauth::ensure_tls_provider();
     let attempts = join_all(integrations.iter().map(|integration| async move {
         if !integration.enabled {
@@ -152,7 +156,7 @@ pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationSta
         }
     }
     // The preferences and memory tools are always available.
-    if let Some(dir) = crate::memory::Notes::default_dir() {
+    if let Some(dir) = notes_dir {
         let backend = Arc::new(Backend::Notes(crate::memory::Notes::new(dir)));
         for def in notes::tools() {
             tools.add("atom", backend.clone(), def, false);
@@ -380,6 +384,22 @@ fn truncate(mut text: String, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn model_can_save_preferences_and_memory() {
+        let dir = std::env::temp_dir().join(format!("atom-e2e-{}", uuid::Uuid::new_v4()));
+        let (tools, _) = connect_with_notes(&[], Some(dir.clone())).await;
+        let out = tools.call("atom__preferences_add", r#"{"entry":"Call me Sam"}"#).await;
+        assert_eq!(out.text, "Saved to user preferences.");
+        tools.call("atom__memory_add", r#"{"entry":"Wifi is in the garage"}"#).await;
+        let out = tools.call("atom__memory_add", r#"{}"#).await;
+        assert!(out.text.starts_with("Error"), "{}", out.text);
+        assert_eq!(std::fs::read_to_string(dir.join("preferences.md")).unwrap(), "- Call me Sam\n");
+        assert_eq!(std::fs::read_to_string(dir.join("memory.md")).unwrap(), "- Wifi is in the garage\n");
+        std::fs::remove_file(dir.join("preferences.md")).unwrap();
+        std::fs::remove_file(dir.join("memory.md")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn names_are_sanitised_and_unique() {
