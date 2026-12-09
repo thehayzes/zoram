@@ -1,4 +1,4 @@
-//! System tray icon. ATom lives here while its window is hidden.
+//! System tray icon. Zoram lives here while its window is hidden.
 
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,12 +66,12 @@ fn install_handlers(ctx: egui::Context) {
 fn build() -> Option<TrayIcon> {
     let menu = Menu::new();
     let _ = menu.append_items(&[
-        &MenuItem::with_id(OPEN_ID, "Open ATom", true, None),
+        &MenuItem::with_id(OPEN_ID, "Open Zoram", true, None),
         &MenuItem::with_id(QUIT_ID, "Quit", true, None),
     ]);
     TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("ATom")
+        .with_tooltip("Zoram")
         .with_icon(icon())
         .build()
         .map_err(|e| eprintln!("atom: could not create the tray icon: {e}"))

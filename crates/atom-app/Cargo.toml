@@ -24,7 +24,7 @@ winresource = "0.1"
 
 [package.metadata.deb]
 name = "atom"
-maintainer = "ATom"
+maintainer = "Zoram"
 section = "utils"
 priority = "optional"
 extended-description = "Always-on personal AI agent that lives in the system tray."

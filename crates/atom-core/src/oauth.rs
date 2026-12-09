@@ -180,7 +180,7 @@ async fn authorize_with_manager(
         .is_some_and(|host| matches!(host.as_str(), "drivemcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com"));
     manager.set_credential_store(store);
     let mut state = OAuthState::Unauthorized(manager);
-    let mut request = AuthorizationRequest::new(&redirect).with_client_name("ATom");
+    let mut request = AuthorizationRequest::new(&redirect).with_client_name("Zoram");
     if !client_id.trim().is_empty() {
         request = request.with_preregistered_client(client_id.trim());
     }
@@ -224,7 +224,7 @@ async fn authorize_with_manager(
             let (status, body) = if result.is_ok() {
                 ("200 OK", "Sign-in completed. You can close this tab.")
             } else {
-                ("400 Bad Request", "Sign-in failed. Return to ATom for details.")
+                ("400 Bad Request", "Sign-in failed. Return to Zoram for details.")
             };
             let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             let _ = socket.write_all(response.as_bytes()).await;

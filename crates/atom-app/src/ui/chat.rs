@@ -8,7 +8,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
         if let Some(prompt) = app.approval.clone() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.colored_label(theme::WARN, "ATom wants to:");
+                ui.colored_label(theme::WARN, "Zoram wants to:");
                 egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new(prompt).monospace()).wrap().selectable(true));
                 });
@@ -29,7 +29,7 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
         }
         ui.horizontal(|ui| {
             let editor = egui::TextEdit::multiline(&mut app.input)
-                .hint_text("Message ATom (Enter to send, Shift+Enter for a new line)")
+                .hint_text("Message Zoram (Enter to send, Shift+Enter for a new line)")
                 .desired_rows(2)
                 .desired_width(ui.available_width() - 80.0);
             let response = ui.add(editor);

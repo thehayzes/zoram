@@ -181,7 +181,7 @@ impl AtomApp {
         egui::Panel::top("top_bar").show(ui, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading("ATom");
+                ui.heading("Zoram");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = match self.view {
                         View::Chat => "Settings",
@@ -198,9 +198,9 @@ impl AtomApp {
             if let Some(version) = self.update.clone() {
                 ui.horizontal(|ui| {
                     if self.updating {
-                        ui.colored_label(theme::WARN, format!("Installing ATom {version}… it will restart by itself."));
+                        ui.colored_label(theme::WARN, format!("Installing Zoram {version}… it will restart by itself."));
                     } else {
-                        ui.colored_label(theme::OK, format!("ATom {version} is available."));
+                        ui.colored_label(theme::OK, format!("Zoram {version} is available."));
                         if ui.button("Update now").clicked() {
                             self.agent.send(Command::InstallUpdate);
                         }

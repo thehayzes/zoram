@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 const DEFAULT_SYSTEM_PROMPT: &str =
+    "You are Zoram, a helpful personal assistant. Be clear and honest about what you can and cannot do.";
+const LEGACY_SYSTEM_PROMPT: &str =
     "You are ATom, a helpful personal assistant. Be clear and honest about what you can and cannot do.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,8 +79,15 @@ impl Config {
             }
             None => Self::default(),
         };
+        config.migrate_default_prompt();
         config.apply_env(|key| std::env::var(key).ok());
         Ok(config)
+    }
+
+    fn migrate_default_prompt(&mut self) {
+        if self.system_prompt == LEGACY_SYSTEM_PROMPT {
+            self.system_prompt = DEFAULT_SYSTEM_PROMPT.into();
+        }
     }
 
     fn apply_env(&mut self, get: impl Fn(&str) -> Option<String>) {
@@ -103,6 +112,16 @@ mod tests {
         let config: Config = toml::from_str("model = \"local\"").unwrap();
         assert_eq!(config.model, "local");
         assert_eq!(config.base_url, Config::default().base_url);
+    }
+
+    #[test]
+    fn migrates_only_the_legacy_default_prompt() {
+        let mut config = Config { system_prompt: LEGACY_SYSTEM_PROMPT.into(), ..Config::default() };
+        config.migrate_default_prompt();
+        assert_eq!(config.system_prompt, DEFAULT_SYSTEM_PROMPT);
+        config.system_prompt = "Custom ATom prompt".into();
+        config.migrate_default_prompt();
+        assert_eq!(config.system_prompt, "Custom ATom prompt");
     }
 
     #[test]

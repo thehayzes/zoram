@@ -207,7 +207,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                 if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
                     if let Some(url) = &sign_in.url {
                         ui.hyperlink_to("Open sign-in page", url);
-                        ui.weak("Approve access in your browser, then return to ATom.");
+                        ui.weak("Approve access in your browser, then return to Zoram.");
                     } else {
                         ui.label("Preparing sign-in…");
                     }
@@ -493,14 +493,14 @@ fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
         ("Google Sheets", "Google Workspace MCP is a developer preview. Enroll your account, enable the Sheets and Sheets MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing spreadsheets. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
         ("Gmail", "Google Workspace MCP is a developer preview. Enroll your account, enable the Gmail and Gmail MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. These scopes permit reading and modifying email and composing or sending messages. See https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server", google_fields("https://gmailmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
         ("Google Calendar", "Google Workspace MCP is a developer preview. Enroll your account, enable the Calendar and Calendar MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing calendars. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://calendarmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/calendar")),
-        ("Microsoft 365 Work IQ", "Microsoft's Work IQ connects to Microsoft 365, including Word, Excel, PowerPoint, Outlook and Teams; available tools depend on your tenant and preview access. Requires Node.js, a Microsoft work account, eligible licensing/billing and tenant administrator consent. Review Microsoft's terms, then run `npx -y @microsoft/workiq@1.0.1 accept-eula` and `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting. Linux may also require WebKitGTK 4.1. Sign-in from ATom has not been verified. See https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/cli", Fields::Stdio { command_line: "npx -y @microsoft/workiq@1.0.1 mcp".into(), env_text: String::new() }),
+        ("Microsoft 365 Work IQ", "Microsoft's Work IQ connects to Microsoft 365, including Word, Excel, PowerPoint, Outlook and Teams; available tools depend on your tenant and preview access. Requires Node.js, a Microsoft work account, eligible licensing/billing and tenant administrator consent. Review Microsoft's terms, then run `npx -y @microsoft/workiq@1.0.1 accept-eula` and `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting. Linux may also require WebKitGTK 4.1. Sign-in from Zoram has not been verified. See https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/cli", Fields::Stdio { command_line: "npx -y @microsoft/workiq@1.0.1 mcp".into(), env_text: String::new() }),
         ("Microsoft Learn", "Search Microsoft's official documentation without an account.", Fields::Http { url: "https://learn.microsoft.com/api/mcp".into(), token: String::new() }),
         ("Cloudflare Docs", "Search Cloudflare's official documentation without an account.", Fields::Http { url: "https://docs.mcp.cloudflare.com/mcp".into(), token: String::new() }),
         ("OpenAI Docs", "Search OpenAI's official developer documentation without an account.", Fields::Http { url: "https://developers.openai.com/mcp".into(), token: String::new() }),
         ("Zoho Mail", "Zoho requires an account-specific MCP server and private URL. In Zoho MCP, configure Zoho Mail and its tools, authorize your account, then paste the generated URL here. Treat it as a password. See https://www.zoho.com/mail/help/mcp/configure-mcp.html", Fields::Http { url: String::new(), token: String::new() }),
-        ("WordCraft", "Install WordCraft and its matching CLI. Enable AI agents in ArtCraft Launcher. ATom looks in common installation paths; if necessary enter the CLI's full path below. Headless WordCraft requires read and write roots. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("WordCraft")),
-        ("GridCraft", "Install GridCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. ATom looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("GridCraft")),
-        ("DeckCraft", "Install DeckCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. ATom looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("DeckCraft")),
+        ("WordCraft", "Install WordCraft and its matching CLI. Enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. Headless WordCraft requires read and write roots. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("WordCraft")),
+        ("GridCraft", "Install GridCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("GridCraft")),
+        ("DeckCraft", "Install DeckCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("DeckCraft")),
         ("Cloudflare", "Sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields("https://mcp.cloudflare.com/mcp")),
         ("Stripe", "Sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields("https://mcp.stripe.com")),
         ("Intercom", "Sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields("https://mcp.intercom.com/mcp")),
@@ -561,13 +561,13 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                             .hint_text("npx -y @modelcontextprotocol/server-filesystem /home/me"),
                     )
                 });
-                ui.weak("ATom starts this program and talks to it. Wrap arguments that contain spaces in double quotes.");
+                ui.weak("Zoram starts this program and talks to it. Wrap arguments that contain spaces in double quotes.");
                 field(ui, "Environment", |ui| {
                     ui.add(egui::TextEdit::multiline(env_text).hint_text("API_KEY=value (one per line)").desired_rows(3))
                 });
             }
             Fields::Computer { confirm } => {
-                ui.label("Lets ATom run shell commands, see the screen, move the mouse, click and type, as you.");
+                ui.label("Lets Zoram run shell commands, see the screen, move the mouse, click and type, as you.");
                 ui.colored_label(
                     theme::WARN,
                     "Only turn this on with a model you trust. Anything on screen is sent to the model.",
@@ -591,7 +591,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "Client secret (optional)", |ui| ui.add(egui::TextEdit::singleline(client_secret).password(true)));
                 field(ui, "Scopes (space-separated, optional)", |ui| ui.text_edit_singleline(scopes));
                 field(ui, "Callback port (optional)", |ui| ui.text_edit_singleline(callback_port));
-                ui.weak("Leave the client ID blank for dynamic registration. A fixed callback uses http://localhost:PORT/callback. Secrets and tokens are stored unencrypted in ATom's config directory.");
+                ui.weak("Leave the client ID blank for dynamic registration. A fixed callback uses http://localhost:PORT/callback. Secrets and tokens are stored unencrypted in Zoram's config directory.");
             }
         }
         ui.checkbox(&mut editor.enabled, "Enabled");
