@@ -25,15 +25,16 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(MAX_COMMAND_SECS + 30);
 /// How screenshot pixels map onto the real screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct View {
-    scale: f64,
+    scale_x: f64,
+    scale_y: f64,
     left: i32,
     top: i32,
 }
 
 impl View {
     fn to_screen(self, x: i64, y: i64) -> (i32, i32) {
-        let map = |v: i64, origin: i32| (v as f64 * self.scale).round() as i32 + origin;
-        (map(x, self.left), map(y, self.top))
+        let map = |v: i64, scale: f64, origin: i32| (v as f64 * scale).round() as i32 + origin;
+        (map(x, self.scale_x, self.left), map(y, self.scale_y, self.top))
     }
 }
 
@@ -228,7 +229,11 @@ impl Computer {
             .map_err(|e| format!("could not encode the screenshot: {e}"))?;
 
         *self.view.lock().unwrap() =
-            Some(View { scale: f64::from(width) / f64::from(out_w), left: frame.left, top: frame.top });
+            Some(View {
+                scale_x: f64::from(frame.screen_width) / f64::from(out_w),
+                scale_y: f64::from(frame.screen_height) / f64::from(out_h),
+                left: frame.left, top: frame.top,
+            });
         Ok(Output {
             text: format!("Screenshot attached ({out_w}x{out_h} pixels). Use coordinates from this image for the mouse."),
             images: vec![base64::engine::general_purpose::STANDARD.encode(png)],
@@ -405,9 +410,11 @@ struct Frame {
     image: RgbaImage,
     left: i32,
     top: i32,
+    screen_width: u32,
+    screen_height: u32,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn capture() -> Result<Frame, String> {
     let monitors = xcap::Monitor::all().map_err(|e| format!("could not list monitors: {e}"))?;
     let monitor = monitors
@@ -416,7 +423,14 @@ fn capture() -> Result<Frame, String> {
         .or(monitors.first())
         .ok_or("no monitor found")?;
     let image = monitor.capture_image().map_err(|e| format!("could not capture the screen: {e}"))?;
-    Ok(Frame { image, left: monitor.x().unwrap_or(0), top: monitor.y().unwrap_or(0) })
+    #[cfg(target_os = "macos")]
+    let (screen_width, screen_height) = (
+        monitor.width().map_err(|e| format!("could not read display width: {e}"))?,
+        monitor.height().map_err(|e| format!("could not read display height: {e}"))?,
+    );
+    #[cfg(windows)]
+    let (screen_width, screen_height) = image.dimensions();
+    Ok(Frame { image, left: monitor.x().unwrap_or(0), top: monitor.y().unwrap_or(0), screen_width, screen_height })
 }
 
 /// Reads the whole X11 root window. Wayland sessions are not supported.
@@ -452,10 +466,10 @@ fn capture() -> Result<Frame, String> {
         rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
     }
     let image = RgbaImage::from_raw(width as u32, height as u32, rgba).ok_or("the screen image was incomplete")?;
-    Ok(Frame { image, left: 0, top: 0 })
+    Ok(Frame { image, left: 0, top: 0, screen_width: width as u32, screen_height: height as u32 })
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn capture() -> Result<Frame, String> {
     Err("screenshots are not supported on this platform".into())
 }
@@ -473,8 +487,10 @@ mod tests {
 
     #[test]
     fn maps_screenshot_points_to_the_screen() {
-        let view = View { scale: 2.0, left: 100, top: -50 };
+        let view = View { scale_x: 2.0, scale_y: 2.0, left: 100, top: -50 };
         assert_eq!(view.to_screen(10, 20), (120, -10));
+        let retina = View { scale_x: 1.0, scale_y: 0.5, left: 0, top: 0 };
+        assert_eq!(retina.to_screen(500, 300), (500, 150));
     }
 
     #[test]
