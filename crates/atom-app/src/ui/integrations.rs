@@ -12,8 +12,10 @@ pub struct Editor {
     fields: Fields,
     error: Option<String>,
     instructions: String,
+    private_url: bool,
 }
 
+#[derive(Clone)]
 enum Fields {
     HomeAssistant { url: String, token: String },
     Stdio { command_line: String, env_text: String },
@@ -24,7 +26,7 @@ enum Fields {
 
 impl Editor {
     fn blank(name: &str, fields: Fields) -> Self {
-        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: String::new() }
+        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: String::new(), private_url: name == "Zoho Mail" }
     }
 
     fn from(integration: &Integration) -> Self {
@@ -49,6 +51,7 @@ impl Editor {
             fields,
             error: None,
             instructions: String::new(),
+            private_url: integration.private_url,
         }
     }
 
@@ -71,6 +74,7 @@ impl Editor {
             }
         };
         let mut integration = Integration::new(self.name.trim(), kind);
+        integration.private_url = self.private_url;
         if let Some(id) = self.id {
             integration.id = id;
         }
@@ -98,6 +102,8 @@ enum Action {
     Delete(usize),
     SignIn(Uuid),
     CancelSignIn(Uuid, Uuid),
+    AddAndSignIn(Integration),
+    Add(Integration),
 }
 
 fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
@@ -105,28 +111,54 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.heading("Settings");
         model_settings(ui, app);
+        if app.model_config.is_none() {
+            if let Some(error) = &app.error {
+                ui.colored_label(theme::ERROR, error);
+            }
+        }
         ui.separator();
         controls(ui, app);
         ui.separator();
         ui.heading("Integration store");
-        ui.label("Choose a service for setup instructions. Custom MCP servers are available below.");
+        ui.label("Choose a service to connect.");
         ui.weak("MCP integrations may read or change your data without per-action approval. Review permissions before connecting.");
         ui.add(egui::TextEdit::singleline(&mut app.catalog_query).hint_text("Search integrations"));
         let query = app.catalog_query.trim().to_lowercase();
-        for (name, instructions, fields) in catalog() {
-            if !name.to_lowercase().contains(&query) {
-                continue;
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(name);
-                if ui.button("Set up").clicked() {
-                    let mut editor = Editor::blank(name, fields);
-                    editor.instructions = instructions.into();
-                    app.editor = Some(editor);
+        let entries = catalog();
+        for category in ["Google", "Microsoft", "ArtCraft", "Productivity", "Developer tools", "Documentation", "Finance", "Home", "Custom"] {
+            let matching: Vec<_> = entries.iter().filter(|(name, _, _)| {
+                category_for(name) == category && (name.to_lowercase().contains(&query) || category.to_lowercase().contains(&query))
+            }).collect();
+            if matching.is_empty() { continue; }
+            egui::CollapsingHeader::new(category).open((!query.is_empty()).then_some(true)).show(ui, |ui| {
+                for (name, instructions, fields) in matching {
+                    ui.horizontal_wrapped(|ui| {
+                        logo(ui, name);
+                        ui.strong(*name);
+                        let exists = app.integrations.iter().any(|i| i.name.eq_ignore_ascii_case(name));
+                        if ui.add_enabled(!exists && app.sign_in.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
+                            let editor = Editor::blank(name, fields.clone());
+                            if instant_oauth(name) {
+                                match editor.build() {
+                                    Ok(integration) => action = Some(Action::AddAndSignIn(integration)),
+                                    Err(error) => app.sign_in_error = Some(error),
+                                }
+                            } else if instant_anonymous(name) {
+                                match editor.build() {
+                                    Ok(integration) => action = Some(Action::Add(integration)),
+                                    Err(error) => app.sign_in_error = Some(error),
+                                }
+                            } else {
+                                let mut editor = editor;
+                                editor.instructions = (*instructions).into();
+                                app.editor = Some(editor);
+                            }
+                        }
+                    });
+                    if instant_oauth(name) { ui.weak(*instructions); }
                 }
             });
         }
-        registry_store(ui, app);
         ui.separator();
         ui.heading("Connected integrations");
         for (index, integration) in app.integrations.iter().enumerate() {
@@ -185,6 +217,18 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         if let Some(error) = &app.sign_in_error {
             ui.colored_label(theme::ERROR, format!("Sign-in: {error}"));
         }
+        egui::CollapsingHeader::new("Integration icon licenses").show(ui, |ui| {
+            ui.label("Brand icons: Simple Icons (CC0); Lobe Icons, Context7 and Craft app icons: MIT.");
+            for (name, license) in [
+                ("Context7", include_str!("../../assets/integrations/context7-LICENSE.txt")),
+                ("Lobe Icons", include_str!("../../assets/integrations/lobehub-LICENSE.txt")),
+                ("WordCraft", include_str!("../../assets/integrations/wordcraft-LICENSE.txt")),
+                ("GridCraft", include_str!("../../assets/integrations/gridcraft-LICENSE.txt")),
+                ("DeckCraft", include_str!("../../assets/integrations/deckcraft-LICENSE.txt")),
+            ] {
+                egui::CollapsingHeader::new(name).show(ui, |ui| { ui.label(license); });
+            }
+        });
     });
 
     match action {
@@ -200,67 +244,97 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             app.confirm_delete = None;
             app.apply_integrations();
         }
-        Some(Action::SignIn(id)) => {
-            let attempt = Uuid::new_v4();
-            app.sign_in = Some(super::SignIn { id, attempt, url: None });
-            app.sign_in_error = None;
-            app.agent.send(Command::SignInIntegration { id, attempt });
+        Some(Action::SignIn(id)) => start_sign_in(app, id),
+        Some(Action::AddAndSignIn(integration)) => {
+            let id = integration.id;
+            app.integrations.push(integration);
+            app.apply_integrations();
+            start_sign_in(app, id);
+        }
+        Some(Action::Add(integration)) => {
+            app.integrations.push(integration);
+            app.apply_integrations();
         }
         Some(Action::CancelSignIn(id, attempt)) => app.agent.send(Command::CancelIntegrationSignIn { id, attempt }),
         None => {}
     }
 }
 
-fn registry_store(ui: &mut egui::Ui, app: &mut AtomApp) {
-    ui.separator();
-    ui.heading("Browse the public MCP Registry");
-    ui.weak("Community listings are not verified by ATom. Review the publisher, permissions and setup instructions before connecting. This is separate from Claude's directory.");
-    ui.horizontal(|ui| {
-        let width = (ui.available_width() - 70.0).max(0.0);
-        ui.add(egui::TextEdit::singleline(&mut app.registry_query).desired_width(width).hint_text("Search service name (3+ characters)"));
-        if ui.button("Search").clicked() {
-            app.search_registry(false);
-        }
-    });
-    if app.registry_loading {
-        ui.label("Loading registry…");
+fn start_sign_in(app: &mut AtomApp, id: Uuid) {
+    let attempt = Uuid::new_v4();
+    app.sign_in = Some(super::SignIn { id, attempt, url: None });
+    app.sign_in_error = None;
+    app.agent.send(Command::SignInIntegration { id, attempt });
+}
+
+fn category_for(name: &str) -> &'static str {
+    match name {
+        "Google Drive and Docs" | "Google Sheets" | "Gmail" | "Google Calendar" => "Google",
+        "Microsoft 365 Work IQ" | "Microsoft Learn" => "Microsoft",
+        "WordCraft" | "GridCraft" | "DeckCraft" => "ArtCraft",
+        "Notion" | "Linear" | "Atlassian" | "Figma" | "Intercom" | "Zoho Mail" => "Productivity",
+        "GitHub" | "Cloudflare" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon" => "Developer tools",
+        "Context7" | "Cloudflare Docs" | "OpenAI Docs" => "Documentation",
+        "Stripe" => "Finance",
+        "Home Assistant" => "Home",
+        _ => "Custom",
     }
-    if let Some(error) = &app.registry_error {
-        ui.colored_label(theme::ERROR, format!("Registry: {error}"));
-    }
-    for entry in &app.registry_entries {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.strong(&entry.title);
-            ui.weak(&entry.name);
-            ui.label(&entry.description);
-            if let Some(url) = entry.repository.as_deref().filter(|url| url.starts_with("https://")) {
-                ui.hyperlink_to("Publisher setup instructions", url);
-            } else {
-                ui.weak("No publisher instructions were supplied by the registry.");
-            }
-            match entry.remote.as_deref() {
-                Some(url) if url.starts_with("https://") && !url.contains(['{', '}']) && !entry.has_headers => {
-                    ui.weak("Remote MCP. Choose the authentication method documented by the publisher.");
-                    if ui.button("Set up remote").clicked() {
-                        let mut editor = Editor::blank(&entry.title, Fields::Http { url: url.into(), token: String::new() });
-                        editor.instructions = format!("Review {} and its publisher instructions before connecting. Enter a bearer token if required; use the separate OAuth option for OAuth sign-in.", entry.name);
-                        app.editor = Some(editor);
-                    }
-                    if ui.button("Set up with OAuth").clicked() {
-                        let mut editor = Editor::blank(&entry.title, oauth_fields(url));
-                        editor.instructions = format!("Review {} and its publisher instructions before connecting. Save, then select Sign in. Dynamic client registration or a public client ID is required.", entry.name);
-                        app.editor = Some(editor);
-                    }
-                }
-                _ => {
-                    ui.weak("Manual setup required: this listing needs a local package, custom headers, or a URL template.");
-                }
-            }
+}
+
+fn instant_oauth(name: &str) -> bool {
+    matches!(name, "Notion" | "Linear" | "Atlassian" | "Figma" | "Cloudflare" | "Stripe" |
+        "Intercom" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon")
+}
+
+fn instant_anonymous(name: &str) -> bool {
+    matches!(name, "Microsoft Learn" | "Cloudflare Docs" | "OpenAI Docs")
+}
+
+fn logo(ui: &mut egui::Ui, name: &str) {
+    let bytes: Option<&[u8]> = match name {
+        "Home Assistant" => Some(include_bytes!("../../assets/integrations/homeassistant.png")),
+        "GitHub" => Some(include_bytes!("../../assets/integrations/github.png")),
+        "Context7" => Some(include_bytes!("../../assets/integrations/context7.png")),
+        "OpenAI Docs" => Some(include_bytes!("../../assets/integrations/openai.png")),
+        "Microsoft Learn" | "Microsoft 365 Work IQ" => Some(include_bytes!("../../assets/integrations/microsoft.png")),
+        "Notion" => Some(include_bytes!("../../assets/integrations/notion.png")),
+        "Linear" => Some(include_bytes!("../../assets/integrations/linear.png")),
+        "Atlassian" => Some(include_bytes!("../../assets/integrations/atlassian.png")),
+        "Figma" => Some(include_bytes!("../../assets/integrations/figma.png")),
+        "Google Drive and Docs" => Some(include_bytes!("../../assets/integrations/googledrive.png")),
+        "Google Sheets" => Some(include_bytes!("../../assets/integrations/googlesheets.png")),
+        "Gmail" => Some(include_bytes!("../../assets/integrations/gmail.png")),
+        "Google Calendar" => Some(include_bytes!("../../assets/integrations/googlecalendar.png")),
+        "Cloudflare" | "Cloudflare Docs" => Some(include_bytes!("../../assets/integrations/cloudflare.png")),
+        "Stripe" => Some(include_bytes!("../../assets/integrations/stripe.png")),
+        "Intercom" => Some(include_bytes!("../../assets/integrations/intercom.png")),
+        "Vercel" => Some(include_bytes!("../../assets/integrations/vercel.png")),
+        "Supabase" => Some(include_bytes!("../../assets/integrations/supabase.png")),
+        "Postman" => Some(include_bytes!("../../assets/integrations/postman.png")),
+        "Sentry" => Some(include_bytes!("../../assets/integrations/sentry.png")),
+        "Neon" => Some(include_bytes!("../../assets/integrations/neon.png")),
+        "Zoho Mail" => Some(include_bytes!("../../assets/integrations/zoho.png")),
+        "WordCraft" => Some(include_bytes!("../../assets/integrations/wordcraft.png")),
+        "GridCraft" => Some(include_bytes!("../../assets/integrations/gridcraft.png")),
+        "DeckCraft" => Some(include_bytes!("../../assets/integrations/deckcraft.png")),
+        _ => None,
+    };
+    if let Some(bytes) = bytes {
+        let id = egui::Id::unique(("integration-logo", name));
+        let cached = ui.ctx().data(|data| data.get_temp::<egui::TextureHandle>(id));
+        let texture = cached.unwrap_or_else(|| {
+            let image = image::load_from_memory(bytes).expect("embedded integration logo").to_rgba8();
+            let image = egui::ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], image.as_raw());
+            let texture = ui.ctx().load_texture(name, image, egui::TextureOptions::LINEAR);
+            ui.ctx().data_mut(|data| data.insert_temp(id, texture.clone()));
+            texture
         });
-    }
-    if app.registry_next.is_some() && !app.registry_loading && ui.button("More results").clicked() {
-        app.search_registry(true);
+        ui.add(egui::Image::new(&texture).fit_to_exact_size(egui::vec2(24.0, 24.0)));
+    } else {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 4.0, theme::USER_BUBBLE);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, name.chars().next().unwrap_or('?'),
+            egui::FontId::proportional(15.0), egui::Color32::WHITE);
     }
 }
 
@@ -280,37 +354,52 @@ const PROVIDERS: &[(&str, &str, &str)] = &[
 
 fn model_settings(ui: &mut egui::Ui, app: &mut AtomApp) {
     ui.heading("Model provider");
-    let current = PROVIDERS.iter().find(|(_, url, _)| *url == app.config.base_url).map_or("Custom", |p| p.0);
+    if app.model_config.is_none() {
+        let current = PROVIDERS.iter().find(|(_, url, _)| *url == app.config.base_url).map_or("Custom", |p| p.0);
+        ui.horizontal(|ui| {
+            ui.label(current);
+            if ui.button("Configure").clicked() { app.model_config = Some(app.config.clone()); }
+        });
+        return;
+    }
+    let config = app.model_config.as_mut().expect("model editor is open");
+    let current = PROVIDERS.iter().find(|(_, url, _)| *url == config.base_url).map_or("Custom", |p| p.0);
     egui::ComboBox::from_id_salt("provider").selected_text(current).show_ui(ui, |ui| {
         for &(name, url, model) in PROVIDERS {
             if ui.selectable_label(current == name, name).clicked() && current != name {
-                app.config.base_url = url.into();
-                app.config.model = model.into();
-                app.config.api_key.clear();
+                config.base_url = url.into();
+                config.model = model.into();
+                config.api_key.clear();
             }
         }
     });
     ui.label("API base URL (OpenAI-compatible)");
-    ui.text_edit_singleline(&mut app.config.base_url);
+    ui.text_edit_singleline(&mut config.base_url);
     ui.label("API key (optional for local servers)");
-    ui.add(egui::TextEdit::singleline(&mut app.config.api_key).password(true));
+    ui.add(egui::TextEdit::singleline(&mut config.api_key).password(true));
     ui.label("Model name");
-    ui.text_edit_singleline(&mut app.config.model);
+    ui.text_edit_singleline(&mut config.model);
     ui.label("System prompt");
-    ui.add(egui::TextEdit::multiline(&mut app.config.system_prompt).desired_rows(3));
+    ui.add(egui::TextEdit::multiline(&mut config.system_prompt).desired_rows(3));
     ui.weak("Keys are stored in config.toml. Environment overrides take precedence on startup. Anthropic uses its OpenAI compatibility API.");
     if ui.button("Save model settings").clicked() {
-        if app.config.base_url.trim().is_empty() || app.config.model.trim().is_empty() {
+        if config.base_url.trim().is_empty() || config.model.trim().is_empty() {
             app.error = Some("Enter a base URL and model name.".into());
         } else {
-            match app.config.save() {
+            match config.save() {
                 Ok(()) => {
+                    app.config = config.clone();
                     app.agent.send(Command::SetConfig(app.config.clone()));
+                    app.model_config = None;
                     app.error = None;
                 }
                 Err(error) => app.error = Some(format!("Could not save model settings: {error:#}")),
             }
         }
+    }
+    if ui.button("Cancel").clicked() {
+        app.model_config = None;
+        app.error = None;
     }
     if let Some(error) = &app.error {
         ui.colored_label(theme::ERROR, error);
@@ -374,27 +463,52 @@ fn google_fields(url: &str, scopes: &str) -> Fields {
     Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: scopes.into(), callback_port: "8719".into() }
 }
 
+fn craft_fields(app: &str) -> Fields {
+    let executable = format!("{}-cli{}", app.to_lowercase(), if cfg!(windows) { ".exe" } else { "" });
+    let mut candidates = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(std::path::PathBuf::from(local).join("Programs").join("ArtCraft").join(app).join(&executable));
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        candidates.push(std::path::PathBuf::from(program_files).join("ArtCraft").join(app).join(&executable));
+    }
+    if cfg!(target_os = "macos") {
+        candidates.push(std::path::PathBuf::from(format!("/Applications/{app}.app/Contents/MacOS/{executable}")));
+    }
+    let command = candidates.into_iter().find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().into_owned()).unwrap_or(executable);
+    Fields::Stdio { command_line: join_command_line([&command, &"mcp".to_owned()].into_iter()), env_text: String::new() }
+}
+
 fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
     vec![
         ("Home Assistant", "Create a long-lived access token in Home Assistant under your profile, then enter your server URL and token.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
         ("GitHub", "Create a GitHub personal access token with only the permissions you need. Paste it below. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
         ("Context7", "Connect to Context7's hosted MCP server for library documentation. Visit https://context7.com/ for account and API key details.", Fields::Http { url: "https://mcp.context7.com/mcp".into(), token: String::new() }),
-        ("Notion", "Save, then select Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields("https://mcp.notion.com/mcp")),
-        ("Linear", "Save, then select Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields("https://mcp.linear.app/mcp")),
-        ("Atlassian", "Save, then select Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields("https://mcp.atlassian.com/v2/mcp")),
-        ("Figma", "Save, then select Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields("https://mcp.figma.com/mcp")),
+        ("Notion", "Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields("https://mcp.notion.com/mcp")),
+        ("Linear", "Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields("https://mcp.linear.app/mcp")),
+        ("Atlassian", "Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields("https://mcp.atlassian.com/v2/mcp")),
+        ("Figma", "Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields("https://mcp.figma.com/mcp")),
         ("Google Drive and Docs", "Google Workspace MCP is a developer preview. Enroll your account, enable the Drive and Drive MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing Drive files, including Docs; available operations depend on Google's MCP server. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://drivemcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/drive")),
         ("Google Sheets", "Google Workspace MCP is a developer preview. Enroll your account, enable the Sheets and Sheets MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing spreadsheets. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
         ("Gmail", "Google Workspace MCP is a developer preview. Enroll your account, enable the Gmail and Gmail MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. These scopes permit reading and modifying email and composing or sending messages. See https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server", google_fields("https://gmailmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
         ("Google Calendar", "Google Workspace MCP is a developer preview. Enroll your account, enable the Calendar and Calendar MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing calendars. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://calendarmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/calendar")),
-        ("Cloudflare", "Save, then sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields("https://mcp.cloudflare.com/mcp")),
-        ("Stripe", "Save, then sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields("https://mcp.stripe.com")),
-        ("Intercom", "Save, then sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields("https://mcp.intercom.com/mcp")),
-        ("Vercel", "Save, then sign in and review the granted permissions. Actions can affect deployments and production resources. See https://github.com/vercel/vercel-mcp-overview", oauth_fields("https://mcp.vercel.com")),
-        ("Supabase", "Save, then sign in and review permissions. Actions can affect databases and production resources. See https://github.com/supabase/mcp", oauth_fields("https://mcp.supabase.com/mcp")),
-        ("Postman", "Save, then sign in and authorize access. This is Postman's minimal endpoint; the EU server has different authentication requirements. See https://github.com/postmanlabs/postman-mcp-server", oauth_fields("https://mcp.postman.com/minimal")),
-        ("Sentry", "Save, then sign in and review the permissions requested. See https://docs.sentry.io/product/sentry-mcp/", oauth_fields("https://mcp.sentry.dev/mcp")),
-        ("Neon", "Save, then sign in and review the permissions. Database operations can change data; avoid production use without careful review. See https://github.com/neondatabase/mcp-server-neon", oauth_fields("https://mcp.neon.tech/mcp")),
+        ("Microsoft 365 Work IQ", "Microsoft's Work IQ connects to Microsoft 365, including Word, Excel, PowerPoint, Outlook and Teams; available tools depend on your tenant and preview access. Requires Node.js, a Microsoft work account, eligible licensing/billing and tenant administrator consent. Review Microsoft's terms, then run `npx -y @microsoft/workiq@1.0.1 accept-eula` and `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting. Linux may also require WebKitGTK 4.1. Sign-in from ATom has not been verified. See https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/cli", Fields::Stdio { command_line: "npx -y @microsoft/workiq@1.0.1 mcp".into(), env_text: String::new() }),
+        ("Microsoft Learn", "Search Microsoft's official documentation without an account.", Fields::Http { url: "https://learn.microsoft.com/api/mcp".into(), token: String::new() }),
+        ("Cloudflare Docs", "Search Cloudflare's official documentation without an account.", Fields::Http { url: "https://docs.mcp.cloudflare.com/mcp".into(), token: String::new() }),
+        ("OpenAI Docs", "Search OpenAI's official developer documentation without an account.", Fields::Http { url: "https://developers.openai.com/mcp".into(), token: String::new() }),
+        ("Zoho Mail", "Zoho requires an account-specific MCP server and private URL. In Zoho MCP, configure Zoho Mail and its tools, authorize your account, then paste the generated URL here. Treat it as a password. See https://www.zoho.com/mail/help/mcp/configure-mcp.html", Fields::Http { url: String::new(), token: String::new() }),
+        ("WordCraft", "Install WordCraft and its matching CLI. Enable AI agents in ArtCraft Launcher. ATom looks in common installation paths; if necessary enter the CLI's full path below. Headless WordCraft requires read and write roots. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("WordCraft")),
+        ("GridCraft", "Install GridCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. ATom looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("GridCraft")),
+        ("DeckCraft", "Install DeckCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. ATom looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("DeckCraft")),
+        ("Cloudflare", "Sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields("https://mcp.cloudflare.com/mcp")),
+        ("Stripe", "Sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields("https://mcp.stripe.com")),
+        ("Intercom", "Sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields("https://mcp.intercom.com/mcp")),
+        ("Vercel", "Sign in and review the granted permissions. Actions can affect deployments and production resources. See https://github.com/vercel/vercel-mcp-overview", oauth_fields("https://mcp.vercel.com")),
+        ("Supabase", "Sign in and review permissions. Actions can affect databases and production resources. See https://github.com/supabase/mcp", oauth_fields("https://mcp.supabase.com/mcp")),
+        ("Postman", "Sign in and authorize access. This is Postman's minimal endpoint; the EU server has different authentication requirements. See https://github.com/postmanlabs/postman-mcp-server", oauth_fields("https://mcp.postman.com/minimal")),
+        ("Sentry", "Sign in and review the permissions requested. See https://docs.sentry.io/product/sentry-mcp/", oauth_fields("https://mcp.sentry.dev/mcp")),
+        ("Neon", "Sign in and review the permissions. Database operations can change data; avoid production use without careful review. See https://github.com/neondatabase/mcp-server-neon", oauth_fields("https://mcp.neon.tech/mcp")),
         ("Custom remote MCP", "Enter a streamable HTTP MCP URL and an optional bearer token.", Fields::Http { url: String::new(), token: String::new() }),
         ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL, save, then select Sign in. Dynamic registration or a pre-registered client ID is required.", oauth_fields("")),
         ("Custom local MCP", "Install the server's prerequisites and enter its command and environment variables as instructed by its provider.", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
@@ -424,6 +538,11 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
         ui.spacing_mut().text_edit_width = ui.available_width();
         if !editor.instructions.is_empty() {
             ui.label(&editor.instructions);
+            for word in editor.instructions.split_whitespace() {
+                if word.starts_with("https://") {
+                    ui.hyperlink(word.trim_end_matches('.'));
+                }
+            }
             ui.add_space(6.0);
         }
         field(ui, "Name", |ui| ui.text_edit_singleline(&mut editor.name));
@@ -460,7 +579,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
             }
             Fields::Http { url, token } => {
                 field(ui, "URL", |ui| {
-                    ui.add(egui::TextEdit::singleline(url).hint_text("https://example.com/mcp"))
+                    ui.add(egui::TextEdit::singleline(url).password(editor.private_url).hint_text("https://example.com/mcp"))
                 });
                 field(ui, "Bearer token", |ui| {
                     ui.add(egui::TextEdit::singleline(token).password(true).hint_text("optional"))
@@ -472,7 +591,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "Client secret (optional)", |ui| ui.add(egui::TextEdit::singleline(client_secret).password(true)));
                 field(ui, "Scopes (space-separated, optional)", |ui| ui.text_edit_singleline(scopes));
                 field(ui, "Callback port (optional)", |ui| ui.text_edit_singleline(callback_port));
-                ui.weak("Leave the client ID blank for dynamic registration. A fixed callback uses http://localhost:PORT/callback. Save, then select Sign in. Secrets and tokens are stored unencrypted in ATom's config directory.");
+                ui.weak("Leave the client ID blank for dynamic registration. A fixed callback uses http://localhost:PORT/callback. Secrets and tokens are stored unencrypted in ATom's config directory.");
             }
         }
         ui.checkbox(&mut editor.enabled, "Enabled");
@@ -501,12 +620,15 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
         });
         match result {
             Ok(integration) => {
+                let should_sign_in = editor.id.is_none() && integration.enabled && matches!(integration.kind, Kind::McpOAuth { .. });
+                let id = integration.id;
                 match app.integrations.iter_mut().find(|i| i.id == integration.id) {
                     Some(existing) => *existing = integration,
                     None => app.integrations.push(integration),
                 }
                 app.editor = None;
                 app.apply_integrations();
+                if should_sign_in { start_sign_in(app, id); }
             }
             Err(message) => editor.error = Some(message),
         }
@@ -615,5 +737,47 @@ mod tests {
             *callback_port = "0".into();
         }
         assert!(editor.build().is_err());
+    }
+
+    #[test]
+    fn store_groups_services_and_distinguishes_setup_methods() {
+        let entries = catalog();
+        for (name, category) in [
+            ("Gmail", "Google"), ("Google Sheets", "Google"),
+            ("Microsoft 365 Work IQ", "Microsoft"), ("Microsoft Learn", "Microsoft"),
+            ("WordCraft", "ArtCraft"), ("GridCraft", "ArtCraft"), ("DeckCraft", "ArtCraft"),
+            ("Zoho Mail", "Productivity"), ("OpenAI Docs", "Documentation"),
+        ] {
+            assert!(entries.iter().any(|(entry, _, _)| *entry == name));
+            assert_eq!(category_for(name), category);
+        }
+        assert!(instant_oauth("Notion"));
+        assert!(!instant_oauth("Gmail"));
+        assert!(instant_anonymous("Microsoft Learn"));
+        assert!(!instant_anonymous("Zoho Mail"));
+    }
+
+    #[test]
+    fn craft_commands_preserve_paths_with_spaces() {
+        let command = r#"C:\Program Files\ArtCraft\WordCraft\wordcraft-cli.exe"#.to_owned();
+        let fields = Fields::Stdio { command_line: join_command_line([&command, &"mcp".to_owned()].into_iter()), env_text: String::new() };
+        let item = Editor::blank("WordCraft", fields).build().unwrap();
+        assert!(matches!(item.kind, Kind::McpStdio { command: c, args, .. } if c == command && args == ["mcp"]));
+    }
+
+    #[test]
+    fn zoho_requires_a_private_https_url() {
+        let mut editor = Editor::blank("Zoho Mail", Fields::Http { url: "http://example.com".into(), token: String::new() });
+        editor.name = "My mail".into();
+        assert!(editor.build().is_err());
+        if let Fields::Http { url, .. } = &mut editor.fields {
+            *url = "https://example.com/private".into();
+        }
+        let saved = editor.build().unwrap();
+        let mut reopened = Editor::from(&saved);
+        if let Fields::Http { url, .. } = &mut reopened.fields {
+            *url = "http://example.com/private".into();
+        }
+        assert!(reopened.build().is_err());
     }
 }

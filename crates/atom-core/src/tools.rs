@@ -44,7 +44,7 @@ struct ToolDef {
 }
 
 enum Backend {
-    Mcp(McpClient),
+    Mcp { client: McpClient, secrets: Vec<String> },
     Browser { client: McpClient, output_dir: std::path::PathBuf },
     HomeAssistant(HomeAssistant),
     Computer(Computer),
@@ -101,8 +101,10 @@ impl Tools {
 
         let (limit, run) = match route.backend.as_ref() {
             Backend::HomeAssistant(ha) => (CALL_TIMEOUT, ha.call(&route.tool, arguments).map_ok(Output::text).boxed()),
-            Backend::Mcp(client) => {
-                (CALL_TIMEOUT, call_mcp(client, &route.tool, arguments).map_ok(Output::text).boxed())
+            Backend::Mcp { client, secrets } => {
+                (CALL_TIMEOUT, call_mcp(client, &route.tool, arguments)
+                    .map(move |result| result.map(|text| Output::text(redact(text, secrets)))
+                        .map_err(|error| redact(error, secrets))).boxed())
             }
             Backend::Browser { client, output_dir } => {
                 (CALL_TIMEOUT, call_browser(client, output_dir, &route.tool, arguments).map_ok(Output::text).boxed())
@@ -134,9 +136,10 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
             return (State::Disabled, None);
         }
         let timeout = if matches!(integration.kind, Kind::Browser) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
-        match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id)).await {
+        let secrets = private_secrets(integration);
+        match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets)).await {
             Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
-            Ok(Err(error)) => (State::Failed(error), None),
+            Ok(Err(error)) => (State::Failed(redact(error, &secrets)), None),
             Err(_) => (State::Failed("timed out while connecting".into()), None),
         }
     }))
@@ -183,7 +186,52 @@ impl Tools {
     }
 }
 
-async fn connect_one(kind: &Kind, id: uuid::Uuid) -> Result<(Backend, Vec<ToolDef>), String> {
+fn private_secrets(integration: &Integration) -> Vec<String> {
+    let Kind::McpHttp { url, token } = &integration.kind else { return Vec::new() };
+    if !integration.private_url { return Vec::new(); }
+    let mut secrets = vec![url.trim().to_owned()];
+    if !token.is_empty() { secrets.push(token.clone()); }
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if !parsed.username().is_empty() { secrets.push(parsed.username().to_owned()); }
+        if let Some(password) = parsed.password() { secrets.push(password.to_owned()); }
+        if let Some(segments) = parsed.path_segments() {
+            secrets.extend(segments.filter(|s| s.len() >= 8).map(str::to_owned));
+        }
+        for (_, value) in parsed.query_pairs() {
+            if !value.is_empty() { secrets.push(value.into_owned()); }
+        }
+        if let Some(query) = parsed.query() {
+            secrets.extend(query.split('&').filter_map(|part| part.split_once('=').map(|(_, value)| value))
+                .filter(|value| !value.is_empty()).map(str::to_owned));
+        }
+    }
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.dedup();
+    secrets
+}
+
+fn redact(mut text: String, secrets: &[String]) -> String {
+    for secret in secrets.iter().filter(|s| !s.is_empty()) {
+        text = text.replace(secret, "[redacted]");
+    }
+    text
+}
+
+fn redact_value(value: &mut Value, secrets: &[String]) {
+    match value {
+        Value::String(text) => *text = redact(std::mem::take(text), secrets),
+        Value::Array(values) => values.iter_mut().for_each(|value| redact_value(value, secrets)),
+        Value::Object(values) => {
+            *values = std::mem::take(values).into_iter().map(|(key, mut value)| {
+                redact_value(&mut value, secrets);
+                (redact(key, secrets), value)
+            }).collect();
+        }
+        _ => {}
+    }
+}
+
+async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<(Backend, Vec<ToolDef>), String> {
     match kind {
         Kind::HomeAssistant { url, token } => {
             let ha = HomeAssistant::connect(url, token).await?;
@@ -209,12 +257,19 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid) -> Result<(Backend, Vec<ToolDe
         Kind::McpStdio { command, args, env } => {
             let client = mcp_stdio(command, args, env).await?;
             let defs = list_mcp_tools(&client).await?;
-            Ok((Backend::Mcp(Arc::new(client)), defs))
+            Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new() }, defs))
         }
         Kind::McpHttp { url, token } => {
             let client = mcp_http(url, token).await?;
-            let defs = list_mcp_tools(&client).await?;
-            Ok((Backend::Mcp(Arc::new(client)), defs))
+            let mut defs = list_mcp_tools(&client).await?;
+            for def in &mut defs {
+                if redact(def.name.clone(), secrets) != def.name {
+                    return Err("MCP server exposed a private credential in a tool name.".into());
+                }
+                def.description = redact(std::mem::take(&mut def.description), secrets);
+                redact_value(&mut def.schema, secrets);
+            }
+            Ok((Backend::Mcp { client: Arc::new(client), secrets: secrets.to_vec() }, defs))
         }
         Kind::McpOAuth { url, client_secret, .. } => {
             use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -227,7 +282,7 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid) -> Result<(Backend, Vec<ToolDe
             );
             let service = ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
             let defs = list_mcp_tools(&service).await?;
-            Ok((Backend::Mcp(Arc::new(service)), defs))
+            Ok((Backend::Mcp { client: Arc::new(service), secrets: Vec::new() }, defs))
         }
     }
 }
@@ -384,6 +439,21 @@ fn truncate(mut text: String, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_mcp_url_is_redacted_from_errors_and_results() {
+        let url = "https://mcp.example.com/private-token?key=secret%2Bvalue";
+        let mut integration = Integration::new("Renamed", Kind::McpHttp {
+            url: url.into(), token: "bearer-secret".into(),
+        });
+        integration.private_url = true;
+        let secrets = private_secrets(&integration);
+        let text = redact(format!("request {url}; private-token secret%2Bvalue secret+value bearer-secret"), &secrets);
+        assert_eq!(text, "request [redacted]; [redacted] [redacted] [redacted] [redacted]");
+        let mut schema = json!({"description": url, "nested": ["secret+value"]});
+        redact_value(&mut schema, &secrets);
+        assert_eq!(schema, json!({"description": "[redacted]", "nested": ["[redacted]"]}));
+    }
 
     #[tokio::test]
     async fn model_can_save_preferences_and_memory() {

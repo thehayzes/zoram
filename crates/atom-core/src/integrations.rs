@@ -12,6 +12,9 @@ pub struct Integration {
     pub id: Uuid,
     pub name: String,
     pub enabled: bool,
+    /// The remote URL itself contains a credential.
+    #[serde(default)]
+    pub private_url: bool,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -69,7 +72,7 @@ fn yes() -> bool {
 
 impl Integration {
     pub fn new(name: impl Into<String>, kind: Kind) -> Self {
-        Self { id: Uuid::new_v4(), name: name.into(), enabled: true, kind }
+        Self { id: Uuid::new_v4(), name: name.into(), enabled: true, private_url: false, kind }
     }
 
     pub fn kind_label(&self) -> &'static str {
@@ -105,6 +108,12 @@ impl Integration {
             Kind::McpHttp { url, .. } => {
                 if url.trim().is_empty() {
                     return Err("Enter the MCP server URL.".into());
+                }
+                if self.private_url {
+                    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| "Enter a valid private HTTPS MCP URL.")?;
+                    if parsed.scheme() != "https" {
+                        return Err("A private MCP URL must use HTTPS.".into());
+                    }
                 }
             }
             Kind::McpOAuth { url, client_id, client_secret, callback_port, .. } => {
@@ -218,6 +227,18 @@ mod tests {
         let json = r#"{"id":"67e55044-10b1-426f-9247-bb680e5fe0c8","name":"PC","enabled":true,"type":"computer"}"#;
         let item: Integration = serde_json::from_str(json).unwrap();
         assert_eq!(item.kind, Kind::Computer { confirm: true });
+        assert!(!item.private_url);
+    }
+
+    #[test]
+    fn private_url_flag_survives_renaming_and_serialization() {
+        let mut item = Integration::new("My mail", Kind::McpHttp {
+            url: "https://example.com/secret".into(), token: String::new(),
+        });
+        item.private_url = true;
+        let restored: Integration = serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
+        assert_eq!(restored, item);
+        assert!(restored.private_url);
     }
 
     #[test]

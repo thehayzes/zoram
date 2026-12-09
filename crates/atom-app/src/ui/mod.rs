@@ -36,15 +36,8 @@ pub struct AtomApp {
     messages: Vec<ChatMessage>,
     input: String,
     config: Config,
+    model_config: Option<Config>,
     catalog_query: String,
-    registry_query: String,
-    registry_requested_query: String,
-    registry_entries: Vec<atom_core::registry::Entry>,
-    registry_next: Option<String>,
-    registry_request: u64,
-    registry_loading: bool,
-    registry_append: bool,
-    registry_error: Option<String>,
     sign_in: Option<SignIn>,
     sign_in_error: Option<String>,
     busy: bool,
@@ -77,15 +70,8 @@ impl AtomApp {
             messages: Vec::new(),
             input: String::new(),
             config,
+            model_config: None,
             catalog_query: String::new(),
-            registry_query: String::new(),
-            registry_requested_query: String::new(),
-            registry_entries: Vec::new(),
-            registry_next: None,
-            registry_request: 0,
-            registry_loading: false,
-            registry_append: false,
-            registry_error: None,
             sign_in: None,
             sign_in_error: None,
             busy: false,
@@ -150,23 +136,9 @@ impl AtomApp {
                     self.integrations = integrations;
                     self.error = Some(error);
                 }
-                Event::RegistryResults { request_id, result } if request_id == self.registry_request => {
-                    self.registry_loading = false;
-                    match result {
-                        Ok(page) => {
-                            if !self.registry_append {
-                                self.registry_entries.clear();
-                            }
-                            self.registry_entries.extend(page.entries);
-                            self.registry_next = page.next_cursor;
-                            self.registry_error = None;
-                        }
-                        Err(error) => self.registry_error = Some(error),
-                    }
-                }
-                Event::RegistryResults { .. } => {}
                 Event::IntegrationSignInUrl { id, attempt, url } => {
                     if let Some(sign_in) = self.sign_in.as_mut().filter(|s| s.id == id && s.attempt == attempt) {
+                        ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
                         sign_in.url = Some(url);
                     }
                 }
@@ -197,23 +169,6 @@ impl AtomApp {
         self.agent.send(Command::SetIntegrations(self.integrations.clone()));
     }
 
-    fn search_registry(&mut self, next: bool) {
-        self.registry_request = self.registry_request.wrapping_add(1);
-        self.registry_loading = true;
-        self.registry_append = next;
-        self.registry_error = None;
-        if !next {
-            self.registry_requested_query = self.registry_query.trim().to_owned();
-            self.registry_next = None;
-            self.registry_entries.clear();
-        }
-        self.agent.send(Command::SearchRegistry {
-            query: self.registry_requested_query.clone(),
-            cursor: if next { self.registry_next.clone() } else { None },
-            request_id: self.registry_request,
-        });
-    }
-
     /// Closing the window hides it; only the tray's Quit exits.
     fn handle_close(&self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().close_requested()) && !tray::QUITTING.load(Ordering::SeqCst) {
@@ -235,6 +190,7 @@ impl AtomApp {
                     if ui.button(label).clicked() {
                         self.view = if self.view == View::Chat { View::Integrations } else { View::Chat };
                         self.editor = None;
+                        self.model_config = None;
                         self.confirm_delete = None;
                     }
                 });

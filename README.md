@@ -38,18 +38,13 @@ menu bar icon to open the chat or quit. To start it at login, add ATom under
 
 ## Integrations
 
-Click **Settings** at the top of the window. The integration store offers
-setup for Home Assistant, GitHub, Google Workspace, Notion, Linear, Atlassian,
-Figma and other services, as well as custom MCP servers. Connected integrations
-can be edited, disabled or deleted. Changes are saved and reconnected
-immediately. This is not the full Claude marketplace; real provider sign-in
-and availability depend on each service.
-The store can also search the public MCP Registry. Its community listings are
-not vetted by ATom; review each publisher's setup documentation and requested
-permissions. Listings requiring custom HTTP headers, URL substitutions or
-local packages need manual setup. MCP tools can read or change data with the
-permissions you grant them; unlike browser actions, they do not ask for
-approval for each action.
+Click **Settings** at the top of the window. The integration store groups
+services into categories, including Google, Microsoft and ArtCraft. Select
+a service to connect; supported OAuth providers open a browser sign-in.
+Connected integrations can be edited, disabled or deleted. Availability and
+authentication depend on each provider. MCP tools can read or change data
+with the permissions you grant them; unlike browser actions, they do not ask
+for approval for each action.
 
 - **Home Assistant:** enter your URL and a long-lived access token (HA profile
   → Security). ATom can list entities, read states and call services.
@@ -58,8 +53,8 @@ approval for each action.
   optional `KEY=value` environment lines.
 - **MCP server (remote URL):** a streamable-HTTP MCP endpoint with an optional
   bearer token.
-- **MCP server (OAuth):** enter the HTTPS MCP endpoint, save, then click
-  **Sign in** and open the sign-in link. ATom listens on a temporary local
+- **MCP server (OAuth):** enter the HTTPS MCP endpoint and save. ATom opens
+  the sign-in page automatically, with a fallback link if needed. ATom listens on a temporary local
   loopback port for the OAuth callback, or an optional fixed port using
   `http://localhost:PORT/callback`. The server must support dynamic client
   registration or accept a supplied client ID. Client secrets and explicit
@@ -77,6 +72,25 @@ approval for each action.
   them before signing in if you only need read access. Google Drive's MCP
   server determines which Docs operations are available. See
   [Google's setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
+- **Microsoft 365 Work IQ:** Microsoft's preview MCP service can access
+  Microsoft 365 data and offers Office document tools where enabled by the
+  tenant. It requires Node.js, a work account, eligible licensing/billing,
+  admin consent and acceptance of Microsoft's terms. After reviewing the terms,
+  run `npx -y @microsoft/workiq@1.0.1 accept-eula` and
+  `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting.
+  Linux may also require WebKitGTK 4.1 (`libwebkit2gtk-4.1-0` on Debian-based
+  systems). Sign-in from ATom has not been verified. Personal account support
+  and Office tool availability are determined by Microsoft.
+- **Zoho Mail:** create a Zoho MCP server, select its tools and authorize it
+  in the Zoho MCP console, then enter its private URL in ATom. Treat the URL
+  like a password; it is stored unencrypted in `integrations.json`.
+- **WordCraft, GridCraft and DeckCraft:** install the app and matching CLI,
+  and enable AI agents in ArtCraft Launcher. ATom checks common install paths;
+  enter the CLI's path if it isn't found. WordCraft's headless mode requires
+  read and write roots. See [Craft's setup guide](https://craft.wiki/apps/connect-ai/find-your-app/).
+- **Documentation:** Microsoft Learn, OpenAI Docs, Cloudflare Docs and
+  Context7 provide reference material through MCP. This is not an exhaustive
+  directory of documentation servers.
 - **Computer control toggle:** lets ATom run shell commands, take screenshots (the
   model sees them, so it needs a vision-capable model), move the mouse, click,
   scroll, type and press shortcuts, as you. Off until enabled. By default
@@ -124,7 +138,8 @@ Library folder.
 
 ## Configuration
 
-Select a provider in **Settings**, enter its model name and API key, then
+Select **Configure** under Model provider in **Settings**, choose a provider,
+enter its model name and API key, then
 save. OpenAI, Anthropic (via its OpenAI compatibility API), Gemini, Groq,
 OpenRouter, xAI, DeepSeek, Mistral, Together AI, Ollama and LM Studio have
 presets. The base URL is editable for other OpenAI-compatible services.
