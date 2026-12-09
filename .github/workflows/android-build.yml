@@ -1,0 +1,38 @@
+name: Experimental Android build
+
+on:
+  push:
+    branches: [android-build/experimental-0.1.0]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build native libraries
+        run: bash android/build-native.sh
+      - name: Build experimental APK
+        run: gradle -p android :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zoram-android-experimental
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
