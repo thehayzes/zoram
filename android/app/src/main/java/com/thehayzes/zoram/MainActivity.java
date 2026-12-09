@@ -1,0 +1,409 @@
+package com.thehayzes.zoram;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+
+public class MainActivity extends Activity {
+    private static final int INK = Color.rgb(27, 38, 42);
+    private static final int PALE = Color.rgb(232, 247, 244);
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private static final ArrayList<ChatMessage> messages = new ArrayList<>();
+    private final Map<String, String> statuses = new HashMap<>();
+    private LinearLayout root, conversation;
+    private ScrollView chatScroll;
+    private EditText composer;
+    private TextView status;
+    private Button send;
+    private static boolean running;
+    private String screen = "";
+
+    private static final class ChatMessage {
+        final boolean user;
+        String text;
+        ChatMessage(boolean user, String text) { this.user = user; this.text = text; }
+    }
+
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            try {
+                JSONArray events = (JSONArray) call(object("action", "poll"));
+                for (int i = 0; i < events.length(); i++) handle(events.getJSONObject(i));
+            } catch (Exception e) {
+                showError(e.getMessage());
+                return;
+            }
+            handler.postDelayed(this, 200);
+        }
+    };
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().setStatusBarColor(Color.WHITE);
+        getWindow().setNavigationBarColor(Color.WHITE);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        try {
+            call(object("action", "start", "path", getFilesDir().getAbsolutePath()));
+            showChat();
+            handler.post(poll);
+        } catch (Exception e) {
+            new AlertDialog.Builder(this).setTitle("Could not start Zoram")
+                    .setMessage(e.getMessage()).setPositiveButton("Close", (d, w) -> finish()).show();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        handler.removeCallbacks(poll);
+        super.onDestroy();
+    }
+
+    @Override public void onBackPressed() {
+        if (!"chat".equals(screen)) showChat();
+        else super.onBackPressed();
+    }
+
+    private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
+    private LinearLayout column() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        return layout;
+    }
+    private LinearLayout row() {
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.HORIZONTAL);
+        layout.setGravity(Gravity.CENTER_VERTICAL);
+        return layout;
+    }
+    private TextView label(String text, int size) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextColor(INK);
+        view.setTextSize(size);
+        return view;
+    }
+    private Button button(String text, View.OnClickListener action) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setMinHeight(dp(48));
+        button.setOnClickListener(action);
+        return button;
+    }
+    private void page(String title) {
+        root = column();
+        root.setBackgroundColor(Color.WHITE);
+        setContentView(root);
+        LinearLayout header = row();
+        header.setPadding(dp(16), dp(8), dp(8), dp(8));
+        TextView heading = label(title, 24);
+        heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!"chat".equals(screen)) header.addView(button("Back", v -> showChat()));
+        root.addView(header);
+    }
+    private LinearLayout scrollPage() {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        LinearLayout content = column();
+        content.setPadding(dp(16), dp(4), dp(16), dp(24));
+        scroll.addView(content);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        return content;
+    }
+    private void showChat() {
+        screen = "chat";
+        page("Zoram");
+        LinearLayout actions = row();
+        actions.setPadding(dp(12), 0, dp(12), 0);
+        actions.addView(button("Model", v -> showSettings()), new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(button("Integrations", v -> showIntegrations()), new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(button("New chat", v -> new AlertDialog.Builder(this)
+                .setMessage("Clear this conversation?").setNegativeButton("Cancel", null)
+                .setPositiveButton("Clear", (d, w) -> invoke(object("action", "clear"))).show()),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        root.addView(actions);
+        chatScroll = new ScrollView(this);
+        chatScroll.setFillViewport(true);
+        conversation = column();
+        conversation.setPadding(dp(16), dp(12), dp(16), dp(12));
+        chatScroll.addView(conversation);
+        root.addView(chatScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        status = label("", 13);
+        status.setPadding(dp(16), dp(4), dp(16), dp(4));
+        root.addView(status);
+        LinearLayout input = row();
+        input.setPadding(dp(12), dp(4), dp(12), dp(12));
+        composer = new EditText(this);
+        composer.setHint("Message Zoram");
+        composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        composer.setMinLines(1);
+        composer.setMaxLines(4);
+        input.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
+        send = button(running ? "Stop" : "Send", v -> send());
+        input.addView(send);
+        root.addView(input);
+        renderChat();
+    }
+    private void send() {
+        if (running) {
+            invoke(object("action", "cancel"));
+            return;
+        }
+        String text = composer.getText().toString().trim();
+        if (text.isEmpty()) return;
+        if (invoke(object("action", "send", "text", text))) {
+            messages.add(new ChatMessage(true, text));
+            messages.add(new ChatMessage(false, ""));
+            running = true;
+            composer.setText("");
+            ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(), 0);
+            send.setText("Stop");
+            status.setText("Thinking...");
+            renderChat();
+        }
+    }
+    private void renderChat() {
+        if (!"chat".equals(screen)) return;
+        conversation.removeAllViews();
+        if (messages.isEmpty()) {
+            TextView empty = label("Hello. Set up your model, then ask me anything.", 16);
+            empty.setPadding(dp(4), dp(24), dp(4), dp(24));
+            conversation.addView(empty);
+        }
+        for (ChatMessage message : messages) {
+            TextView bubble = label(message.text.isEmpty() ? "..." : message.text, 16);
+            bubble.setTextIsSelectable(true);
+            bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
+            GradientDrawable background = new GradientDrawable();
+            background.setColor(message.user ? PALE : Color.rgb(244, 246, 246));
+            background.setCornerRadius(dp(16));
+            bubble.setBackground(background);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            params.setMargins(0, 0, 0, dp(10));
+            conversation.addView(bubble, params);
+        }
+        chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
+    }
+    private void handle(JSONObject event) throws JSONException {
+        String type = event.optString("type");
+        switch (type) {
+            case "delta":
+                if (!messages.isEmpty() && !messages.get(messages.size() - 1).user) {
+                    ChatMessage message = messages.get(messages.size() - 1);
+                    message.text += event.optString("text");
+                    renderChat();
+                }
+                break;
+            case "done":
+                running = false;
+                if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
+                break;
+            case "error":
+                running = false;
+                if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
+                showError(event.optString("text"));
+                break;
+            case "tool":
+                if ("chat".equals(screen)) status.setText("Using " + event.optString("text") + "...");
+                break;
+            case "cleared":
+                messages.clear();
+                running = false;
+                if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); renderChat(); }
+                break;
+            case "approval":
+                new AlertDialog.Builder(this).setTitle("Allow action?").setMessage(event.optString("text"))
+                        .setCancelable(false).setNegativeButton("Deny", (d, w) -> invoke(object("action", "approve", "allowed", false)))
+                        .setPositiveButton("Allow", (d, w) -> invoke(object("action", "approve", "allowed", true))).show();
+                break;
+            case "integrations":
+                JSONArray items = event.getJSONArray("statuses");
+                statuses.clear();
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.getJSONObject(i);
+                    statuses.put(item.getString("id"), item.getString("status"));
+                }
+                if ("integrations".equals(screen)) showIntegrations();
+                break;
+            case "restore":
+                showError(event.optString("text"));
+                if ("integrations".equals(screen)) showIntegrations();
+                break;
+            case "signin_url":
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(event.getString("url")))); }
+                catch (Exception e) { showError("Could not open browser: " + e.getMessage()); }
+                break;
+            case "signin_finished":
+                if (!event.isNull("error")) showError(event.optString("error"));
+                break;
+        }
+    }
+    private EditText field(LinearLayout parent, String title, String value, boolean secret) {
+        TextView label = label(title, 14);
+        label.setPadding(0, dp(12), 0, 0);
+        parent.addView(label);
+        EditText input = new EditText(this);
+        input.setSingleLine(!title.equals("System prompt"));
+        input.setText(value);
+        if (secret) input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        parent.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        return input;
+    }
+    private void showSettings() {
+        try {
+            JSONObject config = (JSONObject) call(object("action", "settings"));
+            screen = "settings";
+            page("Model settings");
+            LinearLayout form = scrollPage();
+            form.addView(label("Connect an OpenAI-compatible provider. Use HTTPS to protect your API key.", 15));
+            EditText url = field(form, "Base URL", config.optString("base_url"), false);
+            EditText model = field(form, "Model", config.optString("model"), false);
+            EditText key = field(form, "API key (optional)", config.optString("api_key"), true);
+            url.addTextChangedListener(new TextWatcher() {
+                public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                public void onTextChanged(CharSequence s, int start, int before, int count) {
+                    if (key.length() > 0) key.setText("");
+                }
+                public void afterTextChanged(Editable s) {}
+            });
+            form.addView(label("Changing the base URL clears the API key.", 13));
+            EditText prompt = field(form, "System prompt", config.optString("system_prompt"), false);
+            form.addView(button("Save settings", v -> {
+                JSONObject updated = object("base_url", url.getText().toString().trim(), "model", model.getText().toString().trim(),
+                        "api_key", key.getText().toString(), "system_prompt", prompt.getText().toString());
+                if (invoke(object("action", "save_settings", "config", updated))) showChat();
+            }));
+        } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void showIntegrations() {
+        try {
+            JSONArray integrations = (JSONArray) call(object("action", "list"));
+            screen = "integrations";
+            page("Integrations");
+            LinearLayout list = scrollPage();
+            list.addView(label("Connect Home Assistant or a remote MCP server. Tools can read and change data you authorize.", 15));
+            for (int i = 0; i < integrations.length(); i++) {
+                JSONObject item = integrations.getJSONObject(i);
+                String id = item.getString("id");
+                TextView name = label(item.optString("name"), 18);
+                name.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+                name.setPadding(0, dp(18), 0, 0);
+                list.addView(name);
+                list.addView(label(statuses.getOrDefault(id, "Connecting..."), 14));
+                LinearLayout buttons = row();
+                buttons.addView(button("Edit", v -> editIntegration(item)), new LinearLayout.LayoutParams(0, -2, 1));
+                if ("mcp_o_auth".equals(item.optString("type"))) {
+                    buttons.addView(button("Sign in", v -> invoke(object("action", "signin", "id", id))), new LinearLayout.LayoutParams(0, -2, 1));
+                }
+                buttons.addView(button("Delete", v -> new AlertDialog.Builder(this).setMessage("Delete this integration?")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Delete", (d, w) -> {
+                            if (invoke(object("action", "delete_integration", "id", id))) showIntegrations();
+                        }).show()), new LinearLayout.LayoutParams(0, -2, 1));
+                list.addView(buttons);
+            }
+            list.addView(button("Add Home Assistant", v -> editIntegration(object("type", "home_assistant"))));
+            list.addView(button("Add remote MCP", v -> editIntegration(object("type", "mcp_http"))));
+            list.addView(button("Add MCP with OAuth", v -> editIntegration(object("type", "mcp_o_auth"))));
+        } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void editIntegration(JSONObject item) {
+        screen = "editor";
+        page("Edit integration");
+        LinearLayout form = scrollPage();
+        String type = item.optString("type");
+        form.addView(label("HTTPS is recommended. HTTP sends tokens and data without encryption.", 15));
+        EditText name = field(form, "Name", item.optString("name"), false);
+        EditText url = field(form, "URL", item.optString("url"), false);
+        EditText token = null, client = null, secret = null, scopes = null;
+        CheckBox privateUrl = new CheckBox(this);
+        CheckBox enabled = new CheckBox(this);
+        enabled.setText("Enabled");
+        enabled.setChecked(item.optBoolean("enabled", true));
+        form.addView(enabled);
+        if ("mcp_o_auth".equals(type)) {
+            client = field(form, "OAuth client ID (optional)", item.optString("client_id"), false);
+            secret = field(form, "OAuth client secret (optional)", item.optString("client_secret"), true);
+            JSONArray savedScopes = item.optJSONArray("scopes");
+            ArrayList<String> scopeList = new ArrayList<>();
+            if (savedScopes != null) for (int i = 0; i < savedScopes.length(); i++) scopeList.add(savedScopes.optString(i));
+            scopes = field(form, "Scopes (space-separated, optional)", String.join(" ", scopeList), false);
+        } else {
+            token = field(form, "Bearer token" + ("mcp_http".equals(type) ? " (optional)" : ""), item.optString("token"), true);
+        }
+        if ("mcp_http".equals(type)) {
+            privateUrl.setText("URL contains credentials");
+            privateUrl.setChecked(item.optBoolean("private_url"));
+            form.addView(privateUrl);
+        }
+        EditText finalToken = token, finalClient = client, finalSecret = secret, finalScopes = scopes;
+        form.addView(button("Save integration", v -> {
+            JSONObject updated = object("id", item.optString("id", UUID.randomUUID().toString()),
+                    "name", name.getText().toString().trim(), "type", type, "enabled", enabled.isChecked(),
+                    "private_url", privateUrl.isChecked(), "url", url.getText().toString().trim());
+            try {
+                if ("mcp_o_auth".equals(type)) {
+                    updated.put("client_id", finalClient.getText().toString().trim());
+                    updated.put("client_secret", finalSecret.getText().toString());
+                    String s = finalScopes.getText().toString().trim();
+                    JSONArray array = new JSONArray();
+                    if (!s.isEmpty()) for (String scope : s.split("\\s+")) array.put(scope);
+                    updated.put("scopes", array);
+                } else updated.put("token", finalToken.getText().toString());
+                if (invoke(object("action", "save_integration", "integration", updated))) showIntegrations();
+            } catch (JSONException e) { showError(e.getMessage()); }
+        }));
+    }
+    private JSONObject object(Object... fields) {
+        JSONObject result = new JSONObject();
+        try {
+            for (int i = 0; i < fields.length; i += 2) result.put((String) fields[i], fields[i + 1]);
+        } catch (JSONException e) { throw new IllegalArgumentException(e); }
+        return result;
+    }
+    private Object call(JSONObject request) throws Exception {
+        String response = NativeBridge.request(request.toString());
+        if (response == null) throw new Exception("Native agent could not return a response");
+        Object result = new JSONTokener(response).nextValue();
+        if (result instanceof JSONObject && ((JSONObject) result).has("error"))
+            throw new Exception(((JSONObject) result).getString("error"));
+        return result;
+    }
+    private boolean invoke(JSONObject request) {
+        try { call(request); return true; }
+        catch (Exception e) { showError(e.getMessage()); return false; }
+    }
+    private void showError(String message) {
+        new AlertDialog.Builder(this).setTitle("Zoram").setMessage(message)
+                .setPositiveButton("OK", null).show();
+    }
+}

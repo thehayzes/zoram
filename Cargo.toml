@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/atom-core", "crates/atom-app"]
+members = ["crates/atom-core", "crates/atom-app", "crates/zoram-android"]
 
 [workspace.package]
 version = "0.9.0"

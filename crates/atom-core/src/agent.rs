@@ -281,7 +281,7 @@ async fn run(
         sign_in_done: sign_in_done_tx,
     };
     agent.reconnect();
-    if std::env::var_os("ATOM_NO_UPDATE_CHECK").is_none() {
+    if !cfg!(target_os = "android") && std::env::var_os("ATOM_NO_UPDATE_CHECK").is_none() {
         tokio::spawn(check_for_updates(agent.client.clone(), agent.update.clone(), agent.emitter.clone()));
     }
 

@@ -9,6 +9,22 @@ Current state: text chat with streaming replies from an OpenAI-compatible
 chat completions API, plus Home Assistant and MCP integrations whose tools the
 model can call. Voice and AT Protocol are not connected yet.
 
+An experimental standalone native Android frontend is under development in
+`android/`. It uses the shared Rust agent for chat, Home Assistant and remote
+MCP, but has not yet been built or tested on a device and no Android APK has
+been released. Desktop computer control, browser automation and local command
+integrations are not available on Android.
+
+For Android development on Linux, install JDK 17, Gradle 8.9, Android SDK
+platform 35 and an Android NDK, and add the Rust targets
+`aarch64-linux-android` and `x86_64-linux-android`. Set `ANDROID_HOME` and
+`ANDROID_NDK_HOME`, run `bash android/build-native.sh`, then run
+`gradle -p android :app:assembleRelease`. This test build uses the local debug
+signing key; builds signed with a different key cannot update it in place.
+Secrets are stored in the app's private storage without encryption and backups
+are disabled. Local HTTP endpoints are supported but transmit data and tokens
+without encryption.
+
 ## Layout
 
 - `crates/atom-core`: configuration, model client and agent loop. No UI code.

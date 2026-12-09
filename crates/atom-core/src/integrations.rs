@@ -135,7 +135,10 @@ impl Integration {
 }
 
 pub fn path() -> Option<PathBuf> {
-    ProjectDirs::from("", "", "atom").map(|d| d.config_dir().join("integrations.json"))
+    #[cfg(target_os = "android")]
+    { crate::android::data_dir().map(|dir| dir.join("integrations.json")) }
+    #[cfg(not(target_os = "android"))]
+    { ProjectDirs::from("", "", "atom").map(|d| d.config_dir().join("integrations.json")) }
 }
 
 pub fn load() -> Result<Vec<Integration>> {

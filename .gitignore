@@ -2,3 +2,6 @@ target/
 .env
 .env.*
 dist/
+android/.gradle/
+android/app/build/
+android/app/src/main/jniLibs/

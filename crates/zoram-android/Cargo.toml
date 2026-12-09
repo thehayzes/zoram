@@ -1,0 +1,14 @@
+[package]
+name = "zoram-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+atom-core = { path = "../atom-core" }
+jni = "0.21"
+serde_json.workspace = true
+uuid = { version = "1", features = ["v4"] }

@@ -43,7 +43,10 @@ impl Notes {
 
     /// The per-user data directory, e.g. `~/.local/share/atom` or `%APPDATA%\atom\data`.
     pub fn default_dir() -> Option<PathBuf> {
-        ProjectDirs::from("", "", "atom").map(|d| d.data_dir().to_path_buf())
+        #[cfg(target_os = "android")]
+        { crate::android::data_dir() }
+        #[cfg(not(target_os = "android"))]
+        { ProjectDirs::from("", "", "atom").map(|d| d.data_dir().to_path_buf()) }
     }
 
     pub fn path(&self, doc: Doc) -> PathBuf {

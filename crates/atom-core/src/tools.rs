@@ -9,10 +9,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(not(target_os = "android"))]
 mod computer;
 mod home_assistant;
 mod notes;
 
+#[cfg(not(target_os = "android"))]
 use computer::Computer;
 use home_assistant::HomeAssistant;
 
@@ -47,6 +49,7 @@ enum Backend {
     Mcp { client: McpClient, secrets: Vec<String> },
     Browser { client: McpClient, output_dir: std::path::PathBuf },
     HomeAssistant(HomeAssistant),
+    #[cfg(not(target_os = "android"))]
     Computer(Computer),
     Notes(crate::memory::Notes),
 }
@@ -79,6 +82,7 @@ impl Tools {
     pub fn approval_prompt(&self, exposed: &str, arguments: &str) -> Option<String> {
         let route = self.routes.get(exposed).filter(|r| r.ask)?;
         match route.backend.as_ref() {
+            #[cfg(not(target_os = "android"))]
             Backend::Computer(_) if Computer::needs_approval(&route.tool) => {
                 let args = serde_json::from_str(arguments).unwrap_or(Value::Null);
                 Some(Computer::describe(&route.tool, &args))
@@ -109,6 +113,7 @@ impl Tools {
             Backend::Browser { client, output_dir } => {
                 (CALL_TIMEOUT, call_browser(client, output_dir, &route.tool, arguments).map_ok(Output::text).boxed())
             }
+            #[cfg(not(target_os = "android"))]
             Backend::Computer(computer) => (computer::CALL_TIMEOUT, computer.call(&route.tool, arguments).boxed()),
             Backend::Notes(n) => (CALL_TIMEOUT, std::future::ready(notes::call(n, &route.tool, &arguments).map(Output::text)).boxed()),
         };
@@ -238,7 +243,12 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
             let defs = HomeAssistant::tools();
             Ok((Backend::HomeAssistant(ha), defs))
         }
+        #[cfg(not(target_os = "android"))]
         Kind::Computer { .. } => Ok((Backend::Computer(Computer::default()), Computer::tools())),
+        #[cfg(target_os = "android")]
+        Kind::Computer { .. } | Kind::Browser | Kind::McpStdio { .. } =>
+            Err("This desktop integration is not available on Android.".into()),
+        #[cfg(not(target_os = "android"))]
         Kind::Browser => {
             let dir = crate::memory::Notes::default_dir().ok_or("no data directory available for browser output")?.join("browser-output");
             std::fs::create_dir_all(&dir).map_err(|e| format!("could not create browser output directory: {e}"))?;
@@ -254,6 +264,7 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
             let defs = list_mcp_tools(&client).await?;
             Ok((Backend::Browser { client: Arc::new(client), output_dir: dir }, defs))
         }
+        #[cfg(not(target_os = "android"))]
         Kind::McpStdio { command, args, env } => {
             let client = mcp_stdio(command, args, env).await?;
             let defs = list_mcp_tools(&client).await?;

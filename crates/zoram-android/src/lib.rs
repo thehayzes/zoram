@@ -1,0 +1,151 @@
+use atom_core::{AgentHandle, Command, Config, Event, Integration, Kind, State};
+use jni::{objects::{JClass, JString}, sys::jstring, JNIEnv};
+use serde_json::{json, Value};
+use std::sync::{Mutex, OnceLock};
+
+struct App {
+    agent: AgentHandle,
+    integrations: Vec<Integration>,
+}
+
+static APP: OnceLock<Mutex<Option<App>>> = OnceLock::new();
+
+fn app() -> &'static Mutex<Option<App>> {
+    APP.get_or_init(|| Mutex::new(None))
+}
+
+fn event(event: Event) -> Value {
+    match event {
+        Event::Delta(text) => json!({"type":"delta", "text":text}),
+        Event::Done => json!({"type":"done"}),
+        Event::Error(text) => json!({"type":"error", "text":text}),
+        Event::Cleared => json!({"type":"cleared"}),
+        Event::ToolCall(text) => json!({"type":"tool", "text":text}),
+        Event::Approval(text) => json!({"type":"approval", "text":text}),
+        Event::Integrations(statuses) => json!({"type":"integrations", "statuses":statuses.into_iter().map(|status| {
+            let text = match status.state {
+                State::Disabled => "Disabled".into(),
+                State::Connecting => "Connecting".into(),
+                State::Connected { tools } => format!("Connected ({tools} tools)"),
+                State::Failed(error) => format!("Failed: {error}"),
+            };
+            json!({"id":status.id.to_string(), "status":text})
+        }).collect::<Vec<_>>()}),
+        Event::IntegrationsRestored { integrations, error } => json!({"type":"restore", "integrations":integrations, "text":error}),
+        Event::IntegrationSignInUrl { id, attempt, url } =>
+            json!({"type":"signin_url", "id":id.to_string(), "attempt":attempt.to_string(), "url":url}),
+        Event::IntegrationSignInFinished { result, .. } =>
+            json!({"type":"signin_finished", "error":result.err()}),
+        Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart => json!({"type":"ignored"}),
+    }
+}
+
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value.get(key).and_then(Value::as_str).ok_or_else(|| format!("Missing {key}"))
+}
+
+fn request(value: Value) -> Result<Value, String> {
+    let action = required(&value, "action")?;
+    let mut slot = app().lock().map_err(|_| "Agent lock failed".to_owned())?;
+    #[cfg(target_os = "android")]
+    if action == "start" {
+        if slot.is_none() {
+            let path = std::path::PathBuf::from(required(&value, "path")?);
+            atom_core::android::set_data_dir(path).map_err(|_| "Data directory already initialized".to_owned())?;
+            let config = Config::load().map_err(|e| format!("Could not load settings: {e:#}"))?;
+            let integrations = atom_core::integrations::load().map_err(|e| format!("Could not load integrations: {e:#}"))?;
+            let agent = atom_core::spawn(config, integrations.clone(), || {});
+            *slot = Some(App { agent, integrations });
+        }
+        return Ok(json!({}));
+    }
+    let app = slot.as_mut().ok_or("Agent is not started")?;
+    match action {
+        "settings" => Ok(serde_json::to_value(Config::load().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?),
+        "save_settings" => {
+            let config: Config = serde_json::from_value(value["config"].clone()).map_err(|e| e.to_string())?;
+            if config.base_url.trim().is_empty() || config.model.trim().is_empty() {
+                return Err("Base URL and model are required.".into());
+            }
+            config.save().map_err(|e| format!("Could not save settings: {e:#}"))?;
+            app.agent.send(Command::SetConfig(config));
+            Ok(json!({}))
+        }
+        "list" => Ok(json!(app.integrations)),
+        "save_integration" => {
+            let integration: Integration = serde_json::from_value(value["integration"].clone()).map_err(|e| e.to_string())?;
+            integration.validate()?;
+            if !matches!(integration.kind, Kind::HomeAssistant { .. } | Kind::McpHttp { .. } | Kind::McpOAuth { .. }) {
+                return Err("This integration is not available on Android.".into());
+            }
+            app.integrations.retain(|i| i.id != integration.id);
+            app.integrations.push(integration);
+            app.agent.send(Command::SetIntegrations(app.integrations.clone()));
+            Ok(json!({}))
+        }
+        "delete_integration" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            app.integrations.retain(|i| i.id != id);
+            app.agent.send(Command::SetIntegrations(app.integrations.clone()));
+            Ok(json!({}))
+        }
+        "send" => { app.agent.send(Command::Send(required(&value, "text")?.to_owned())); Ok(json!({})) }
+        "cancel" => { app.agent.send(Command::Cancel); Ok(json!({})) }
+        "clear" => { app.agent.send(Command::Clear); Ok(json!({})) }
+        "approve" => { app.agent.send(Command::Approve(value["allowed"].as_bool().ok_or("Missing approval")?)); Ok(json!({})) }
+        "signin" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            app.agent.send(Command::SignInIntegration { id, attempt: uuid::Uuid::new_v4() });
+            Ok(json!({}))
+        }
+        "poll" => {
+            let mut events = Vec::new();
+            while let Some(next) = app.agent.try_recv() {
+                if let Event::IntegrationsRestored { integrations, .. } = &next {
+                    app.integrations = integrations.clone();
+                }
+                events.push(event(next));
+            }
+            Ok(json!(events))
+        }
+        _ => Err("Unknown request".into()),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_thehayzes_zoram_NativeBridge_request(
+    mut env: JNIEnv, _class: JClass, input: JString,
+) -> jstring {
+    let result = env.get_string(&input)
+        .map_err(|e| e.to_string())
+        .and_then(|s| serde_json::from_str::<Value>(&s.to_string_lossy()).map_err(|e| e.to_string()))
+        .and_then(request)
+        .unwrap_or_else(|error| json!({"error":error}));
+    match env.new_string(result.to_string()) {
+        Ok(text) => text.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atom_core::IntegrationStatus;
+
+    #[test]
+    fn reports_integration_status_and_errors_to_the_ui() {
+        let id = uuid::Uuid::new_v4();
+        let value = event(Event::Integrations(vec![IntegrationStatus {
+            id, state: State::Failed("connection failed".into()),
+        }]));
+        assert_eq!(value["statuses"][0]["id"], id.to_string());
+        assert_eq!(value["statuses"][0]["status"], "Failed: connection failed");
+        assert_eq!(event(Event::Error("failure".into()))["text"], "failure");
+    }
+
+    #[test]
+    fn missing_required_request_fields_are_errors() {
+        assert!(request(json!({})).unwrap_err().contains("action"));
+        assert!(required(&json!({"text": 1}), "text").is_err());
+    }
+}

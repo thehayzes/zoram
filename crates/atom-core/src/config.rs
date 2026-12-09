@@ -31,7 +31,10 @@ impl Default for Config {
 
 impl Config {
     pub fn path() -> Option<PathBuf> {
-        ProjectDirs::from("", "", "atom").map(|d| d.config_dir().join("config.toml"))
+        #[cfg(target_os = "android")]
+        { crate::android::data_dir().map(|dir| dir.join("config.toml")) }
+        #[cfg(not(target_os = "android"))]
+        { ProjectDirs::from("", "", "atom").map(|d| d.config_dir().join("config.toml")) }
     }
 
     /// Save model settings for the next launch.
