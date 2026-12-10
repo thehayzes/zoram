@@ -140,7 +140,7 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
         if !integration.enabled {
             return (State::Disabled, None);
         }
-        let timeout = if matches!(integration.kind, Kind::Browser) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
+        let timeout = if matches!(integration.kind, Kind::Browser { .. }) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
         let secrets = private_secrets(integration);
         match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets)).await {
             Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
@@ -157,7 +157,7 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
         if let Some((backend, defs)) = connected {
             let backend = Arc::new(backend);
             let prefix = sanitize(&integration.name);
-            let ask = matches!(integration.kind, Kind::Computer { confirm: true } | Kind::Browser);
+            let ask = matches!(integration.kind, Kind::Computer { confirm: true } | Kind::Browser { confirm: true });
             for def in defs {
                 tools.add(&prefix, backend.clone(), def, ask);
             }
@@ -250,10 +250,10 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
         #[cfg(not(target_os = "android"))]
         Kind::Computer { .. } => Ok((Backend::Computer(Computer::default()), Computer::tools())),
         #[cfg(target_os = "android")]
-        Kind::Computer { .. } | Kind::Browser | Kind::McpStdio { .. } =>
+        Kind::Computer { .. } | Kind::Browser { .. } | Kind::McpStdio { .. } =>
             Err("This desktop integration is not available on Android.".into()),
         #[cfg(not(target_os = "android"))]
-        Kind::Browser => {
+        Kind::Browser { .. } => {
             let dir = crate::memory::Notes::default_dir().ok_or("no data directory available for browser output")?.join("browser-output");
             std::fs::create_dir_all(&dir).map_err(|e| format!("could not create browser output directory: {e}"))?;
             #[cfg(unix)]

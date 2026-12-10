@@ -42,7 +42,7 @@ impl Editor {
                 scopes: scopes.join(" "), callback_port: callback_port.map(|p| p.to_string()).unwrap_or_default(),
             },
             Kind::Computer { confirm } => Fields::Computer { confirm: *confirm },
-            Kind::Browser => unreachable!("browser is managed by its toggle"),
+            Kind::Browser { .. } => unreachable!("browser is managed by its toggle"),
         };
         Self {
             id: Some(integration.id),
@@ -180,7 +180,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         ui.separator();
         ui.heading("Connected integrations");
         for (index, integration) in app.integrations.iter().enumerate() {
-            if matches!(integration.kind, Kind::Computer { .. } | Kind::Browser) {
+            if matches!(integration.kind, Kind::Computer { .. } | Kind::Browser { .. }) {
                 continue;
             }
             egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -479,13 +479,22 @@ fn controls(ui: &mut egui::Ui, app: &mut AtomApp) {
         }
     }
     ui.weak("Runs commands and controls your screen. Screenshots are sent to the model without approval.");
-    let browser = app.integrations.iter().any(|i| i.enabled && matches!(i.kind, Kind::Browser));
+    let browser = app.integrations.iter().any(|i| i.enabled && matches!(i.kind, Kind::Browser { .. }));
     let mut enabled = browser;
     if ui.checkbox(&mut enabled, "Web browser automation").changed() {
         set_control(app, enabled, false);
     }
-    ui.weak("Requires Node.js and npx. Downloads and runs Microsoft's Playwright MCP server; browser actions require approval. Web pages can contain untrusted instructions.");
-    for integration in app.integrations.iter().filter(|i| matches!(i.kind, Kind::Computer { .. } | Kind::Browser)) {
+    if browser {
+        if let Some(integration) = app.integrations.iter_mut().find(|i| i.enabled && matches!(i.kind, Kind::Browser { .. })) {
+            if let Kind::Browser { confirm } = &mut integration.kind {
+                if ui.checkbox(confirm, "Ask before browser actions (recommended)").changed() {
+                    app.apply_integrations();
+                }
+            }
+        }
+    }
+    ui.weak("Requires Node.js and npx. Downloads and runs Microsoft's Playwright MCP server; untick the ask boxes for fully autonomous use. Web pages can contain untrusted instructions.");
+    for integration in app.integrations.iter().filter(|i| matches!(i.kind, Kind::Computer { .. } | Kind::Browser { .. })) {
         let (color, text) = status_text(app.statuses.get(&integration.id), integration.enabled);
         ui.colored_label(color, format!("{}: {text}", integration.kind_label()));
     }
@@ -495,7 +504,7 @@ fn set_control(app: &mut AtomApp, enabled: bool, computer: bool) {
     let mut found = false;
     for integration in &mut app.integrations {
         if (computer && matches!(integration.kind, Kind::Computer { .. }))
-            || (!computer && matches!(integration.kind, Kind::Browser)) {
+            || (!computer && matches!(integration.kind, Kind::Browser { .. })) {
             integration.enabled = enabled && !found;
             found = true;
         }
@@ -504,7 +513,7 @@ fn set_control(app: &mut AtomApp, enabled: bool, computer: bool) {
         let (name, kind) = if computer {
             ("Computer", Kind::Computer { confirm: true })
         } else {
-            ("Browser", Kind::Browser)
+            ("Browser", Kind::Browser { confirm: true })
         };
         app.integrations.push(Integration::new(name, kind));
     }

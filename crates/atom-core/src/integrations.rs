@@ -63,7 +63,11 @@ pub enum Kind {
         confirm: bool,
     },
     /// Playwright browser automation through its local MCP server.
-    Browser,
+    Browser {
+        /// Ask the user before every browser action.
+        #[serde(default = "yes")]
+        confirm: bool,
+    },
 }
 
 fn yes() -> bool {
@@ -100,7 +104,7 @@ impl Integration {
             Kind::McpHttp { .. } => "MCP (remote URL)",
             Kind::McpOAuth { .. } => "MCP (OAuth)",
             Kind::Computer { .. } => "Computer control",
-            Kind::Browser => "Web browser",
+            Kind::Browser { .. } => "Web browser",
         }
     }
 
@@ -143,7 +147,7 @@ impl Integration {
                     return Err("The callback port must be between 1 and 65535.".into());
                 }
             }
-            Kind::Computer { .. } | Kind::Browser => {}
+            Kind::Computer { .. } | Kind::Browser { .. } => {}
         }
         Ok(())
     }
@@ -234,7 +238,7 @@ mod tests {
             Integration::new("Remote", Kind::McpHttp { url: "https://x/mcp".into(), token: String::new() }),
             Integration::new("OAuth", Kind::McpOAuth { url: "https://x/mcp".into(), client_id: "client".into(), client_secret: "secret".into(), scopes: vec!["read".into(), "write".into()], callback_port: Some(8719) }),
             Integration::new("Computer", Kind::Computer { confirm: false }),
-            Integration::new("Browser", Kind::Browser),
+            Integration::new("Browser", Kind::Browser { confirm: true }),
         ];
         let back: Vec<Integration> = serde_json::from_str(&serde_json::to_string(&list).unwrap()).unwrap();
         assert_eq!(back, list);

@@ -264,7 +264,7 @@ fn browser_can_navigate_with_approval() {
                 });
             }
         });
-        let browser = Integration::new("Browser", Kind::Browser);
+        let browser = Integration::new("Browser", Kind::Browser { confirm: true });
         let (tools, statuses) = atom_core::tools::connect(&[browser]).await;
         assert!(matches!(statuses[0].state, State::Connected { .. }), "{:?}", statuses[0].state);
         let name = "browser__browser_navigate";
