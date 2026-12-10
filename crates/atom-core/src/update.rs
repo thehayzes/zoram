@@ -6,8 +6,14 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const LATEST: &str = "https://api.github.com/repos/thehayzes/ATom/releases/latest";
-const DOWNLOAD_PREFIX: &str = "https://github.com/thehayzes/ATom/releases/download/";
+const LATEST: &str = "https://api.github.com/repos/thehayzes/zoram/releases/latest";
+const DOWNLOAD_PREFIX: &str = "https://github.com/thehayzes/zoram/releases/download/";
+// The repository was renamed; older releases may still report the previous address.
+const LEGACY_DOWNLOAD_PREFIX: &str = "https://github.com/thehayzes/ATom/releases/download/";
+
+fn trusted_download(url: &str) -> bool {
+    url.starts_with(DOWNLOAD_PREFIX) || url.starts_with(LEGACY_DOWNLOAD_PREFIX)
+}
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +55,7 @@ fn pick(release: &Value, current: &str, suffix: &str) -> Option<Update> {
     release["assets"].as_array()?.iter().find_map(|asset| {
         let name = asset["name"].as_str()?;
         let url = asset["browser_download_url"].as_str()?;
-        (name.ends_with(suffix) && url.starts_with(DOWNLOAD_PREFIX)).then(|| Update {
+        (name.ends_with(suffix) && trusted_download(url)).then(|| Update {
             version: tag.trim_start_matches('v').to_owned(),
             url: url.to_owned(),
             file_name: name.to_owned(),
@@ -68,6 +74,9 @@ pub async fn check(client: &reqwest::Client) -> Result<Option<Update>, String> {
         .send()
         .await
         .map_err(|e| format!("could not check for updates: {e}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("update check found no public release (the releases repository must be public)".into());
+    }
     if !response.status().is_success() {
         return Err(format!("update check returned HTTP {}", response.status()));
     }
@@ -86,7 +95,7 @@ pub enum Installed {
 
 /// Downloads and runs the installer.
 pub async fn install(client: &reqwest::Client, update: &Update) -> Result<Installed, String> {
-    if !update.url.starts_with(DOWNLOAD_PREFIX) {
+    if !trusted_download(&update.url) {
         return Err("refusing to download from an unexpected address".into());
     }
     let bytes = client
@@ -211,6 +220,13 @@ mod tests {
         assert!(pick(&release("v0.3.0"), "0.3.0", "-windows-setup.exe").is_none());
         assert!(pick(&release("v0.2.0"), "0.3.0", "-linux-amd64.deb").is_none());
         assert!(pick(&release("v0.4.0"), "0.3.0", "-macos.dmg").is_none());
+    }
+
+    #[test]
+    fn accepts_downloads_from_the_renamed_repository() {
+        let mut r = release("v0.4.0");
+        r["assets"][0]["browser_download_url"] = json!(format!("{LEGACY_DOWNLOAD_PREFIX}v0.4.0/ATom-1-linux-amd64.deb"));
+        assert!(pick(&r, "0.3.0", "-linux-amd64.deb").is_some());
     }
 
     #[test]
