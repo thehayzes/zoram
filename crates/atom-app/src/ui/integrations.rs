@@ -135,6 +135,9 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         ui.heading("Integration store");
         ui.label("Choose a service to connect.");
         ui.weak("MCP integrations may read or change your data without per-action approval. Review permissions before connecting.");
+        if let Some(error) = &app.sign_in_error {
+            ui.colored_label(theme::ERROR, format!("Sign-in: {error}"));
+        }
         ui.add(egui::TextEdit::singleline(&mut app.catalog_query).hint_text("Search integrations"));
         let query = app.catalog_query.trim().to_lowercase();
         let entries = catalog();
@@ -156,10 +159,13 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                                     Ok(integration) => action = Some(Action::Add(integration)),
                                     Err(error) => app.sign_in_error = Some(error),
                                 }
-                            } else if prepare(name, &mut editor, &app.integrations) {
-                                match editor.build() {
-                                    Ok(integration) => action = Some(Action::AddAndSignIn(integration)),
-                                    Err(error) => app.sign_in_error = Some(error),
+                            } else if let Some(blocked) = prepare(name, &mut editor, &app.integrations) {
+                                match blocked {
+                                    Ok(()) => match editor.build() {
+                                        Ok(integration) => action = Some(Action::AddAndSignIn(integration)),
+                                        Err(error) => app.sign_in_error = Some(error),
+                                    },
+                                    Err(message) => app.sign_in_error = Some(message),
                                 }
                             } else {
                                 editor.instructions = (*instructions).into();
@@ -230,9 +236,6 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                 }
             });
         }
-        if let Some(error) = &app.sign_in_error {
-            ui.colored_label(theme::ERROR, format!("Sign-in: {error}"));
-        }
         egui::CollapsingHeader::new("Integration icon licenses").show(ui, |ui| {
             ui.label("Brand icons: Simple Icons (CC0); Lobe Icons, Context7 and Craft app icons: MIT.");
             for (name, license) in [
@@ -297,11 +300,6 @@ fn category_for(name: &str) -> &'static str {
     }
 }
 
-fn dynamic_oauth(name: &str) -> bool {
-    matches!(name, "Notion" | "Linear" | "Atlassian" | "Figma" | "Cloudflare" | "Stripe" |
-        "Intercom" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon" | "Context7")
-}
-
 fn google_client(existing: &[Integration]) -> Option<(String, String)> {
     if let Some(id) = atom_core::login::google_client_id() {
         return Some((id.into(), atom_core::login::google_client_secret().into()));
@@ -314,28 +312,34 @@ fn google_client(existing: &[Integration]) -> Option<(String, String)> {
     })
 }
 
-/// Fills in everything that can be known without asking. Returns true when no
-/// form is needed and the browser sign-in can start straight away.
-fn prepare(name: &str, editor: &mut Editor, existing: &[Integration]) -> bool {
+/// Fills in everything that can be known without asking. `None` means the
+/// integration needs a form (it has no browser sign-in); `Some(Ok)` means sign
+/// in right away; `Some(Err)` explains why sign-in is impossible in this build.
+fn prepare(name: &str, editor: &mut Editor, existing: &[Integration]) -> Option<Result<(), String>> {
     match &mut editor.fields {
         Fields::OAuth { client_id, client_secret, url, .. } if atom_core::login::is_google_mcp(url) => {
-            match google_client(existing) {
+            Some(match google_client(existing) {
                 Some((id, secret)) => {
                     *client_id = id;
                     *client_secret = secret;
-                    true
+                    Ok(())
                 }
-                None => false,
-            }
+                None => Err("Google sign-in is not available in this build: Google requires an OAuth client registered for Zoram, and this release was built without one.".into()),
+            })
         }
-        Fields::Http { url, .. } if name == "GitHub" => atom_core::login::is_github_mcp(url) && atom_core::login::github_client_id().is_some(),
-        _ => dynamic_oauth(name),
+        Fields::Http { url, .. } if name == "GitHub" && atom_core::login::is_github_mcp(url) => {
+            Some(if atom_core::login::github_client_id().is_some() { Ok(()) } else {
+                Err("GitHub sign-in is not available in this build: it requires an OAuth app registered for Zoram, and this release was built without one.".into())
+            })
+        }
+        Fields::HomeAssistant { .. } | Fields::OAuth { .. } if !name.starts_with("Custom") => Some(Ok(())),
+        _ => None,
     }
 }
 
 fn ready_to_sign_in(name: &str, existing: &[Integration]) -> bool {
     let mut editor = Editor::blank(name, catalog().into_iter().find(|(n, _, _)| *n == name).map(|(_, _, f)| f).unwrap_or_else(|| oauth_fields("")));
-    prepare(name, &mut editor, existing)
+    matches!(prepare(name, &mut editor, existing), Some(Ok(())))
 }
 
 fn instant_anonymous(name: &str) -> bool {
@@ -829,8 +833,10 @@ mod tests {
             assert!(entries.iter().any(|(entry, _, _)| *entry == name));
             assert_eq!(category_for(name), category);
         }
-        assert!(dynamic_oauth("Notion"));
-        assert!(!dynamic_oauth("Gmail"));
+        let mut editor = Editor::blank("Notion", oauth_fields("https://mcp.notion.com/mcp"));
+        assert_eq!(prepare("Notion", &mut editor, &[]), Some(Ok(())));
+        let mut custom = Editor::blank("Custom OAuth MCP", oauth_fields(""));
+        assert_eq!(prepare("Custom OAuth MCP", &mut custom, &[]), None);
         assert!(instant_anonymous("Microsoft Learn"));
         assert!(!instant_anonymous("Zoho Mail"));
     }

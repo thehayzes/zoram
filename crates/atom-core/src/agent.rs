@@ -225,6 +225,10 @@ impl Agent {
                 let (emitter, done) = (self.emitter.clone(), self.sign_in_done.clone());
                 let task = match &integration.kind {
                     crate::Kind::McpOAuth { url, client_id, client_secret, scopes, callback_port } => {
+                        if crate::login::is_google_mcp(url) && client_id.trim().is_empty() {
+                            self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Google requires an OAuth client registered for Zoram, and this build has none, so Google sign-in is unavailable.".into()) });
+                            return;
+                        }
                         let (url, client_id, client_secret, scopes, callback_port) =
                             (url.clone(), client_id.clone(), client_secret.clone(), scopes.clone(), *callback_port);
                         tokio::spawn(async move {
@@ -245,7 +249,7 @@ impl Agent {
                     }
                     crate::Kind::McpHttp { url, .. } if crate::login::is_github_mcp(url) => {
                         let Some(client_id) = crate::login::github_client_id() else {
-                            self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("This build has no GitHub sign-in configured. Open the integration's Advanced section and paste a personal access token instead.".into()) });
+                            self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("GitHub sign-in is unavailable: this build has no OAuth app registered for Zoram.".into()) });
                             return;
                         };
                         tokio::spawn(async move {
