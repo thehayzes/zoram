@@ -77,6 +77,8 @@ pub enum Command {
     Approve(bool),
     /// Download and install the update announced by [`Event::UpdateAvailable`].
     InstallUpdate,
+    /// Look for a new release now and report the result with [`Event::UpdateStatus`].
+    CheckForUpdates,
 }
 
 /// Updates from the agent to a front end.
@@ -98,6 +100,8 @@ pub enum Event {
     Approval(String),
     /// A newer release exists (its version).
     UpdateAvailable(String),
+    /// Result of a check or installation that the user should read.
+    UpdateStatus(String),
     /// The update is being downloaded and installed.
     Updating,
     /// The update failed; the app keeps running.
@@ -105,5 +109,7 @@ pub enum Event {
     /// The update is installed; the front end should exit so the new version starts.
     Restart,
     IntegrationSignInUrl { id: uuid::Uuid, attempt: uuid::Uuid, url: String },
+    /// A one-time code the user must type at the sign-in page (device flow).
+    IntegrationSignInCode { id: uuid::Uuid, attempt: uuid::Uuid, code: String },
     IntegrationSignInFinished { id: uuid::Uuid, attempt: uuid::Uuid, result: Result<(), String> },
 }

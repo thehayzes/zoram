@@ -21,6 +21,7 @@ struct SignIn {
     id: Uuid,
     attempt: Uuid,
     url: Option<String>,
+    code: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,7 @@ pub struct AtomApp {
     /// Version of a newer release that can be installed.
     update: Option<String>,
     updating: bool,
+    update_status: Option<String>,
 }
 
 impl AtomApp {
@@ -83,6 +85,7 @@ impl AtomApp {
             approval: None,
             update: None,
             updating: false,
+            update_status: None,
         }
     }
 
@@ -100,7 +103,14 @@ impl AtomApp {
                     self.busy = false;
                     self.approval = None;
                 }
-                Event::UpdateAvailable(version) => self.update = Some(version),
+                Event::UpdateAvailable(version) => {
+                    self.update = Some(version);
+                    self.update_status = None;
+                }
+                Event::UpdateStatus(message) => {
+                    self.updating = false;
+                    self.update_status = Some(message);
+                }
                 Event::Updating => self.updating = true,
                 Event::UpdateFailed(message) => {
                     self.updating = false;
@@ -134,12 +144,19 @@ impl AtomApp {
                 }
                 Event::IntegrationsRestored { integrations, error } => {
                     self.integrations = integrations;
-                    self.error = Some(error);
+                    if !error.is_empty() {
+                        self.error = Some(error);
+                    }
                 }
                 Event::IntegrationSignInUrl { id, attempt, url } => {
                     if let Some(sign_in) = self.sign_in.as_mut().filter(|s| s.id == id && s.attempt == attempt) {
                         ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
                         sign_in.url = Some(url);
+                    }
+                }
+                Event::IntegrationSignInCode { id, attempt, code } => {
+                    if let Some(sign_in) = self.sign_in.as_mut().filter(|s| s.id == id && s.attempt == attempt) {
+                        sign_in.code = Some(code);
                     }
                 }
                 Event::IntegrationSignInFinished { id, attempt, result } => {

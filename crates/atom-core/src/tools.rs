@@ -238,6 +238,10 @@ fn redact_value(value: &mut Value, secrets: &[String]) {
 
 async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<(Backend, Vec<ToolDef>), String> {
     match kind {
+        Kind::HomeAssistant { token, .. } if token.trim().is_empty() => Err("Sign in required. Select Sign in in Settings.".into()),
+        Kind::McpHttp { url, token } if token.trim().is_empty() && crate::login::is_github_mcp(url) => {
+            Err("Sign in required. Select Sign in in Settings.".into())
+        }
         Kind::HomeAssistant { url, token } => {
             let ha = HomeAssistant::connect(url, token).await?;
             let defs = HomeAssistant::tools();

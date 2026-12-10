@@ -96,7 +96,7 @@ struct Agent {
     connection_generation: u64,
     install_done: UnboundedSender<()>,
     sign_ins: HashMap<uuid::Uuid, (uuid::Uuid, JoinHandle<()>)>,
-    sign_in_done: UnboundedSender<(uuid::Uuid, uuid::Uuid, Result<(), String>)>,
+    sign_in_done: UnboundedSender<(uuid::Uuid, uuid::Uuid, Result<Option<String>, String>)>,
 }
 
 impl Agent {
@@ -191,7 +191,8 @@ impl Agent {
             let result = update::install(&client, &update).await;
             let _ = done.send(());
             emitter.emit(match result {
-                Ok(()) => Event::Restart,
+                Ok(update::Installed::Restart) => Event::Restart,
+                Ok(update::Installed::Manual(message)) => Event::UpdateStatus(message),
                 Err(error) => Event::UpdateFailed(error),
             });
         });
@@ -221,18 +222,45 @@ impl Agent {
                     self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("Integration is missing or disabled.".into()) });
                     return;
                 };
-                let crate::Kind::McpOAuth { url, client_id, client_secret, scopes, callback_port } = &integration.kind else {
-                    self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("This integration does not use OAuth.".into()) });
-                    return;
+                let (emitter, done) = (self.emitter.clone(), self.sign_in_done.clone());
+                let task = match &integration.kind {
+                    crate::Kind::McpOAuth { url, client_id, client_secret, scopes, callback_port } => {
+                        let (url, client_id, client_secret, scopes, callback_port) =
+                            (url.clone(), client_id.clone(), client_secret.clone(), scopes.clone(), *callback_port);
+                        tokio::spawn(async move {
+                            let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, |url| {
+                                emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
+                            }).await.map(|()| None).map_err(|error| format!("{error:#}"));
+                            let _ = done.send((id, attempt, result));
+                        })
+                    }
+                    crate::Kind::HomeAssistant { url, .. } => {
+                        let url = url.clone();
+                        tokio::spawn(async move {
+                            let result = crate::login::home_assistant(&url, |url| {
+                                emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
+                            }).await.map(Some).map_err(|error| format!("{error:#}"));
+                            let _ = done.send((id, attempt, result));
+                        })
+                    }
+                    crate::Kind::McpHttp { url, .. } if crate::login::is_github_mcp(url) => {
+                        let Some(client_id) = crate::login::github_client_id() else {
+                            self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("This build has no GitHub sign-in configured. Open the integration's Advanced section and paste a personal access token instead.".into()) });
+                            return;
+                        };
+                        tokio::spawn(async move {
+                            let result = crate::login::github(client_id, |url, code| {
+                                emitter.emit(Event::IntegrationSignInCode { id, attempt, code });
+                                emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
+                            }).await.map(Some).map_err(|error| format!("{error:#}"));
+                            let _ = done.send((id, attempt, result));
+                        })
+                    }
+                    _ => {
+                        self.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result: Err("This integration does not use browser sign-in.".into()) });
+                        return;
+                    }
                 };
-                let (url, client_id, client_secret, scopes, callback_port, emitter, done) =
-                    (url.clone(), client_id.clone(), client_secret.clone(), scopes.clone(), *callback_port, self.emitter.clone(), self.sign_in_done.clone());
-                let task = tokio::spawn(async move {
-                    let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, |url| {
-                        emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
-                    }).await.map_err(|error| format!("{error:#}"));
-                    let _ = done.send((id, attempt, result));
-                });
                 self.sign_ins.insert(id, (attempt, task));
             }
             Command::CancelIntegrationSignIn { id, attempt } => {
@@ -244,6 +272,10 @@ impl Agent {
                 }
             }
             Command::InstallUpdate => self.install_update(),
+            Command::CheckForUpdates => {
+                let (client, slot, emitter) = (self.client.clone(), self.update.clone(), self.emitter.clone());
+                tokio::spawn(async move { report_update_check(&client, &slot, &emitter, true).await });
+            }
             Command::Approve(allowed) => {
                 if let Some(answer) = self.approval.lock().unwrap().take() {
                     let _ = answer.send(allowed);
@@ -301,9 +333,25 @@ async fn run(
             Some((id, attempt, result)) = sign_in_done_rx.recv() => {
                 if agent.sign_ins.get(&id).is_some_and(|(current, _)| *current == attempt) {
                     agent.sign_ins.remove(&id);
+                    let mut result = result.map(|token| {
+                        if let Some(token) = token {
+                            for integration in agent.integrations.iter_mut().filter(|i| i.id == id) {
+                                match &mut integration.kind {
+                                    crate::Kind::HomeAssistant { token: slot, .. } | crate::Kind::McpHttp { token: slot, .. } => *slot = token.clone(),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    });
+                    if result.is_ok() {
+                        if let Err(error) = integrations::save(&agent.integrations) {
+                            result = Err(format!("Signed in, but could not save the credentials: {error:#}"));
+                        }
+                    }
                     let succeeded = result.is_ok();
                     agent.emitter.emit(Event::IntegrationSignInFinished { id, attempt, result });
                     if succeeded {
+                        agent.emitter.emit(Event::IntegrationsRestored { integrations: agent.integrations.clone(), error: String::new() });
                         agent.reconnect();
                     }
                 }
@@ -319,18 +367,30 @@ async fn run(
 async fn check_for_updates(client: reqwest::Client, slot: Arc<Mutex<Option<Update>>>, emitter: Emitter) {
     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
     loop {
-        match update::check(&client).await {
-            Ok(Some(found)) => {
-                let version = found.version.clone();
-                let is_new = slot.lock().unwrap().replace(found.clone()).is_none_or(|old| old != found);
-                if is_new {
-                    emitter.emit(Event::UpdateAvailable(version));
-                }
-            }
-            Ok(None) => {}
-            Err(error) => tracing::debug!("{error}"),
-        }
+        report_update_check(&client, &slot, &emitter, false).await;
         tokio::time::sleep(UPDATE_CHECK_EVERY).await;
+    }
+}
+
+/// Checks for a release and announces a new one. When the user asked for the
+/// check, the outcome is always reported, including "up to date" and failures.
+async fn report_update_check(client: &reqwest::Client, slot: &Mutex<Option<Update>>, emitter: &Emitter, manual: bool) {
+    match update::check(client).await {
+        Ok(Some(found)) => {
+            let version = found.version.clone();
+            let is_new = slot.lock().unwrap().replace(found.clone()).is_none_or(|old| old != found);
+            if is_new || manual {
+                emitter.emit(Event::UpdateAvailable(version));
+            }
+        }
+        Ok(None) if manual => emitter.emit(Event::UpdateStatus(if update::can_update() {
+            format!("Zoram {} is up to date.", update::current_version())
+        } else {
+            "Automatic updates are not available on this platform.".into()
+        })),
+        Ok(None) => {}
+        Err(error) if manual => emitter.emit(Event::UpdateStatus(error)),
+        Err(error) => tracing::warn!("{error}"),
     }
 }
 

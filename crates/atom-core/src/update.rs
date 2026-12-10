@@ -33,6 +33,8 @@ fn asset_suffix() -> Option<&'static str> {
         Some("-windows-setup.exe")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("-linux-amd64.deb")
+    } else if cfg!(target_os = "macos") {
+        Some("-macos-universal.dmg")
     } else {
         None
     }
@@ -73,9 +75,17 @@ pub async fn check(client: &reqwest::Client) -> Result<Option<Update>, String> {
     Ok(pick(&release, current_version(), suffix))
 }
 
-/// Downloads and runs the installer. On success the caller must exit so the
-/// new version can start.
-pub async fn install(client: &reqwest::Client, update: &Update) -> Result<(), String> {
+/// What the front end should do once [`install`] succeeds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Installed {
+    /// The new version is installed; exit so it can start.
+    Restart,
+    /// The user has to finish the installation (the message says how).
+    Manual(String),
+}
+
+/// Downloads and runs the installer.
+pub async fn install(client: &reqwest::Client, update: &Update) -> Result<Installed, String> {
     if !update.url.starts_with(DOWNLOAD_PREFIX) {
         return Err("refusing to download from an unexpected address".into());
     }
@@ -98,8 +108,12 @@ pub async fn install(client: &reqwest::Client, update: &Update) -> Result<(), St
     run_installer(&file).await
 }
 
+pub fn can_update() -> bool {
+    asset_suffix().is_some()
+}
+
 #[cfg(windows)]
-async fn run_installer(file: &std::path::Path) -> Result<(), String> {
+async fn run_installer(file: &std::path::Path) -> Result<Installed, String> {
     // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: the installer outlives ATom,
     // which exits right after so its files can be replaced. `/update=1` makes the
     // installer start the new version when it finishes.
@@ -107,12 +121,12 @@ async fn run_installer(file: &std::path::Path) -> Result<(), String> {
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0000_0208);
     cmd.args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/update=1"])
         .spawn()
-        .map(drop)
+        .map(|_| Installed::Restart)
         .map_err(|e| format!("could not start the installer: {e}"))
 }
 
 #[cfg(target_os = "linux")]
-async fn run_installer(file: &std::path::Path) -> Result<(), String> {
+async fn run_installer(file: &std::path::Path) -> Result<Installed, String> {
     use std::os::unix::process::CommandExt;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -143,12 +157,25 @@ async fn run_installer(file: &std::path::Path) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(drop)
+        .map(|_| Installed::Restart)
         .map_err(|e| format!("installed, but could not restart: {e}"))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-async fn run_installer(_file: &std::path::Path) -> Result<(), String> {
+#[cfg(target_os = "macos")]
+async fn run_installer(file: &std::path::Path) -> Result<Installed, String> {
+    let status = tokio::process::Command::new("open")
+        .arg(file)
+        .status()
+        .await
+        .map_err(|e| format!("could not open the disk image: {e}"))?;
+    if !status.success() {
+        return Err(format!("could not open {}", file.display()));
+    }
+    Ok(Installed::Manual("Drag Zoram to Applications in the window that opened, then quit and reopen Zoram.".into()))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+async fn run_installer(_file: &std::path::Path) -> Result<Installed, String> {
     Err("updates are not supported on this platform".into())
 }
 

@@ -1,0 +1,227 @@
+//! Browser sign-in for integrations that are not OAuth-protected MCP servers.
+//! Each flow ends with a bearer token that is stored in the integration, so the
+//! user never has to create or paste a token by hand.
+
+use anyhow::{anyhow, bail, Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+
+/// GitHub OAuth app client ID used for the device flow, set when ATom is built.
+pub fn github_client_id() -> Option<&'static str> {
+    option_env!("ZORAM_GITHUB_CLIENT_ID").filter(|v| !v.is_empty())
+}
+/// Google "desktop app" OAuth client, set when ATom is built. Google offers no
+/// automatic client registration for its Workspace MCP servers.
+pub fn google_client_id() -> Option<&'static str> {
+    option_env!("ZORAM_GOOGLE_CLIENT_ID").filter(|v| !v.is_empty())
+}
+
+pub fn google_client_secret() -> &'static str {
+    option_env!("ZORAM_GOOGLE_CLIENT_SECRET").unwrap_or_default()
+}
+const GITHUB_SCOPES: &str = "repo read:org read:user user:email notifications";
+
+pub fn home_assistant_base(url: &str) -> String {
+    let mut base = url.trim().trim_end_matches('/').to_owned();
+    if !base.contains("://") {
+        base = format!("http://{base}");
+    }
+    base
+}
+
+pub fn is_github_mcp(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(|h| h == "api.githubcopilot.com")).unwrap_or(false)
+}
+
+pub fn is_google_mcp(url: &str) -> bool {
+    reqwest::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(|h| {
+        matches!(h, "drivemcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com")
+    })).unwrap_or(false)
+}
+
+/// Waits for the browser to be redirected to `/callback`, returning its query string.
+async fn wait_for_callback(listener: TcpListener) -> Result<String> {
+    tokio::time::timeout(Duration::from_secs(300), async {
+        loop {
+            let (mut socket, _) = listener.accept().await?;
+            let mut buffer = Vec::new();
+            let read = async {
+                while buffer.len() < 8192 && !buffer.contains(&b'\n') {
+                    let mut chunk = [0; 1024];
+                    let n = socket.read(&mut chunk).await?;
+                    if n == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..n]);
+                }
+                std::io::Result::Ok(())
+            };
+            if !matches!(tokio::time::timeout(Duration::from_secs(5), read).await, Ok(Ok(()))) {
+                continue;
+            }
+            let line = std::str::from_utf8(&buffer).unwrap_or("").lines().next().unwrap_or("");
+            let path = line.strip_prefix("GET ").and_then(|s| s.split_once(' ')).map(|(p, _)| p);
+            let Some(query) = path.and_then(|p| p.strip_prefix("/callback?")) else {
+                let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                continue;
+            };
+            let body = "Signed in. You can close this tab and return to Zoram.";
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = socket.write_all(response.as_bytes()).await;
+            return Ok(query.to_owned());
+        }
+    })
+    .await
+    .context("sign-in timed out")?
+}
+
+/// Logs in through Home Assistant's own sign-in page and returns a long-lived
+/// access token created for Zoram.
+pub async fn home_assistant(url: &str, show_url: impl FnOnce(String)) -> Result<String> {
+    let base = home_assistant_base(url);
+    let http = reqwest::Client::new();
+    http.get(format!("{base}/api/")).timeout(Duration::from_secs(10)).send().await
+        .with_context(|| format!("could not reach Home Assistant at {base}"))?;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.context("could not start the sign-in callback")?;
+    let port = listener.local_addr()?.port();
+    let client_id = format!("http://127.0.0.1:{port}/");
+    let redirect = format!("http://127.0.0.1:{port}/callback");
+    let state = Uuid::new_v4().to_string();
+    let mut auth = reqwest::Url::parse(&format!("{base}/auth/authorize")).context("invalid Home Assistant URL")?;
+    auth.query_pairs_mut()
+        .append_pair("client_id", &client_id)
+        .append_pair("redirect_uri", &redirect)
+        .append_pair("state", &state);
+    show_url(auth.into());
+
+    let query = wait_for_callback(listener).await?;
+    let params: std::collections::HashMap<String, String> =
+        reqwest::Url::parse(&format!("http://x/?{query}"))?.query_pairs().into_owned().collect();
+    if params.get("state") != Some(&state) {
+        bail!("sign-in response did not match the request");
+    }
+    let code = params.get("code").context("Home Assistant did not return a sign-in code")?;
+
+    let token: Value = http
+        .post(format!("{base}/auth/token"))
+        .form(&[("grant_type", "authorization_code"), ("code", code.as_str()), ("client_id", client_id.as_str())])
+        .send().await?
+        .error_for_status().context("Home Assistant rejected the sign-in")?
+        .json().await?;
+    let access = token["access_token"].as_str().context("Home Assistant returned no access token")?;
+    long_lived_token(&base, access).await
+}
+
+/// Exchanges a short-lived access token for a long-lived one over the WebSocket API.
+async fn long_lived_token(base: &str, access: &str) -> Result<String> {
+    use tokio_tungstenite::tungstenite::Message;
+    let ws_url = format!("{}/api/websocket", base.replacen("http", "ws", 1));
+    let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.context("could not open Home Assistant's WebSocket")?;
+
+    async fn next_json(
+        socket: &mut (impl StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin),
+    ) -> Result<Value> {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(15), socket.next()).await {
+                Err(_) => bail!("Home Assistant did not answer"),
+                Ok(None) => bail!("Home Assistant closed the connection"),
+                Ok(Some(Err(error))) => return Err(error.into()),
+                Ok(Some(Ok(Message::Text(text)))) => return Ok(serde_json::from_str(text.as_str())?),
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+    }
+
+    let hello = next_json(&mut socket).await?;
+    if hello["type"] != "auth_required" {
+        bail!("unexpected Home Assistant greeting");
+    }
+    socket.send(Message::text(json!({"type": "auth", "access_token": access}).to_string())).await?;
+    if next_json(&mut socket).await?["type"] != "auth_ok" {
+        bail!("Home Assistant rejected the new session");
+    }
+    socket.send(Message::text(json!({
+        "id": 1, "type": "auth/long_lived_access_token", "client_name": "Zoram", "lifespan": 3650
+    }).to_string())).await?;
+    let reply = next_json(&mut socket).await?;
+    reply["result"].as_str().map(str::to_owned)
+        .ok_or_else(|| anyhow!("Home Assistant would not create an access token: {}", reply["error"]["message"].as_str().unwrap_or("unknown error")))
+}
+
+/// GitHub's device flow: the user enters a short code on github.com. Returns an access token.
+pub async fn github(client_id: &str, show_code: impl FnOnce(String, String)) -> Result<String> {
+    let http = reqwest::Client::new();
+    let start: Value = http
+        .post("https://github.com/login/device/code")
+        .header("Accept", "application/json")
+        .form(&[("client_id", client_id), ("scope", GITHUB_SCOPES)])
+        .send().await?
+        .error_for_status()?
+        .json().await?;
+    let (Some(device), Some(user_code), Some(uri)) =
+        (start["device_code"].as_str(), start["user_code"].as_str(), start["verification_uri"].as_str())
+    else {
+        bail!("GitHub did not start the sign-in: {}", start["error_description"].as_str().unwrap_or("unexpected response"));
+    };
+    show_code(uri.to_owned(), user_code.to_owned());
+    let mut interval = start["interval"].as_u64().unwrap_or(5).max(1);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(start["expires_in"].as_u64().unwrap_or(900));
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(interval)).await;
+        let reply: Value = http
+            .post("https://github.com/login/oauth/access_token")
+            .header("Accept", "application/json")
+            .form(&[
+                ("client_id", client_id),
+                ("device_code", device),
+                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+            ])
+            .send().await?
+            .json().await?;
+        if let Some(token) = reply["access_token"].as_str() {
+            return Ok(token.to_owned());
+        }
+        match reply["error"].as_str() {
+            Some("authorization_pending") => {}
+            Some("slow_down") => interval += 5,
+            Some("access_denied") => bail!("sign-in was denied"),
+            Some("expired_token") => break,
+            Some(other) => bail!("GitHub sign-in failed: {other}"),
+            None => bail!("unexpected response from GitHub"),
+        }
+    }
+    bail!("sign-in timed out")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_home_assistant_addresses() {
+        assert_eq!(home_assistant_base("homeassistant.local:8123/"), "http://homeassistant.local:8123");
+        assert_eq!(home_assistant_base(" https://ha.example.com "), "https://ha.example.com");
+    }
+
+    #[test]
+    fn recognizes_the_github_mcp_server() {
+        assert!(is_github_mcp("https://api.githubcopilot.com/mcp/"));
+        assert!(!is_github_mcp("https://example.com/mcp"));
+    }
+
+    #[tokio::test]
+    async fn callback_returns_the_query_and_ignores_other_paths() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(wait_for_callback(listener));
+        let favicon = reqwest::get(format!("http://127.0.0.1:{port}/favicon.ico")).await.unwrap();
+        assert_eq!(favicon.status().as_u16(), 404);
+        reqwest::get(format!("http://127.0.0.1:{port}/callback?code=abc&state=xyz")).await.unwrap();
+        assert_eq!(task.await.unwrap().unwrap(), "code=abc&state=xyz");
+    }
+}

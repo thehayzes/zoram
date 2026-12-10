@@ -8,6 +8,13 @@ on:
 permissions:
   contents: write
 
+# One-click sign-in needs OAuth clients registered once for ATom; builds without
+# these secrets fall back to asking for credentials.
+env:
+  ZORAM_GITHUB_CLIENT_ID: ${{ secrets.ZORAM_GITHUB_CLIENT_ID }}
+  ZORAM_GOOGLE_CLIENT_ID: ${{ secrets.ZORAM_GOOGLE_CLIENT_ID }}
+  ZORAM_GOOGLE_CLIENT_SECRET: ${{ secrets.ZORAM_GOOGLE_CLIENT_SECRET }}
+
 jobs:
   windows:
     runs-on: windows-latest

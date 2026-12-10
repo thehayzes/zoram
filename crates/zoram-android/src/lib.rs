@@ -34,9 +34,11 @@ fn event(event: Event) -> Value {
         Event::IntegrationsRestored { integrations, error } => json!({"type":"restore", "integrations":integrations, "text":error}),
         Event::IntegrationSignInUrl { id, attempt, url } =>
             json!({"type":"signin_url", "id":id.to_string(), "attempt":attempt.to_string(), "url":url}),
+        Event::IntegrationSignInCode { id, attempt, code } =>
+            json!({"type":"signin_code", "id":id.to_string(), "attempt":attempt.to_string(), "code":code}),
         Event::IntegrationSignInFinished { result, .. } =>
             json!({"type":"signin_finished", "error":result.err()}),
-        Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart => json!({"type":"ignored"}),
+        Event::UpdateAvailable(_) | Event::UpdateStatus(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart => json!({"type":"ignored"}),
     }
 }
 

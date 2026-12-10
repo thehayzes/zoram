@@ -75,6 +75,24 @@ impl Integration {
         Self { id: Uuid::new_v4(), name: name.into(), enabled: true, private_url: false, kind }
     }
 
+    /// Whether "Sign in" opens a browser to obtain this integration's credentials.
+    pub fn browser_sign_in(&self) -> bool {
+        match &self.kind {
+            Kind::McpOAuth { .. } | Kind::HomeAssistant { .. } => true,
+            Kind::McpHttp { url, .. } => crate::login::is_github_mcp(url) && crate::login::github_client_id().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether credentials are still missing, so the first step is signing in.
+    pub fn signed_out(&self) -> bool {
+        match &self.kind {
+            Kind::HomeAssistant { token, .. } => token.trim().is_empty(),
+            Kind::McpHttp { token, url } => token.trim().is_empty() && self.browser_sign_in() && crate::login::is_github_mcp(url),
+            _ => false,
+        }
+    }
+
     pub fn kind_label(&self) -> &'static str {
         match self.kind {
             Kind::HomeAssistant { .. } => "Home Assistant",
@@ -92,12 +110,9 @@ impl Integration {
             return Err("Give the integration a name.".into());
         }
         match &self.kind {
-            Kind::HomeAssistant { url, token } => {
+            Kind::HomeAssistant { url, .. } => {
                 if url.trim().is_empty() {
                     return Err("Enter your Home Assistant URL.".into());
-                }
-                if token.trim().is_empty() {
-                    return Err("Enter a long-lived access token.".into());
                 }
             }
             Kind::McpStdio { command, .. } => {
@@ -253,8 +268,10 @@ mod tests {
 
     #[test]
     fn validation_catches_missing_fields() {
-        let ha = Integration::new("Home", Kind::HomeAssistant { url: "http://ha".into(), token: " ".into() });
+        let ha = Integration::new("Home", Kind::HomeAssistant { url: " ".into(), token: String::new() });
         assert!(ha.validate().is_err());
+        let signed_out = Integration::new("Home", Kind::HomeAssistant { url: "http://ha".into(), token: String::new() });
+        assert!(signed_out.validate().is_ok());
         let stdio = Integration::new("", Kind::McpStdio { command: "x".into(), args: vec![], env: Default::default() });
         assert!(stdio.validate().is_err());
     }

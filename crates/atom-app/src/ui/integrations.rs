@@ -110,6 +110,19 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
     let mut action = None;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.heading("Settings");
+        ui.horizontal(|ui| {
+            ui.label(format!("Zoram {}", atom_core::update::current_version()));
+            if ui.add_enabled(!app.updating, egui::Button::new("Check for updates")).clicked() {
+                app.update_status = Some("Checking…".into());
+                app.agent.send(Command::CheckForUpdates);
+            }
+            match (&app.update, &app.update_status) {
+                (Some(version), _) => { ui.colored_label(theme::OK, format!("Version {version} is available.")); }
+                (None, Some(status)) => { ui.label(status); }
+                _ => {}
+            }
+        });
+        ui.separator();
         model_settings(ui, app);
         if app.model_config.is_none() {
             if let Some(error) = &app.error {
@@ -137,25 +150,24 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         ui.strong(*name);
                         let exists = app.integrations.iter().any(|i| i.name.eq_ignore_ascii_case(name));
                         if ui.add_enabled(!exists && app.sign_in.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
-                            let editor = Editor::blank(name, fields.clone());
-                            if instant_oauth(name) {
-                                match editor.build() {
-                                    Ok(integration) => action = Some(Action::AddAndSignIn(integration)),
-                                    Err(error) => app.sign_in_error = Some(error),
-                                }
-                            } else if instant_anonymous(name) {
+                            let mut editor = Editor::blank(name, fields.clone());
+                            if instant_anonymous(name) {
                                 match editor.build() {
                                     Ok(integration) => action = Some(Action::Add(integration)),
                                     Err(error) => app.sign_in_error = Some(error),
                                 }
+                            } else if prepare(name, &mut editor, &app.integrations) {
+                                match editor.build() {
+                                    Ok(integration) => action = Some(Action::AddAndSignIn(integration)),
+                                    Err(error) => app.sign_in_error = Some(error),
+                                }
                             } else {
-                                let mut editor = editor;
                                 editor.instructions = (*instructions).into();
                                 app.editor = Some(editor);
                             }
                         }
                     });
-                    if instant_oauth(name) { ui.weak(*instructions); }
+                    if ready_to_sign_in(name, &app.integrations) { ui.weak(*instructions); }
                 }
             });
         }
@@ -184,7 +196,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     if ui.button("Edit").clicked() {
                         action = Some(Action::Edit(index));
                     }
-                    if matches!(integration.kind, Kind::McpOAuth { .. }) && integration.enabled {
+                    if integration.browser_sign_in() && integration.enabled {
                         if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
                             if ui.button("Cancel sign-in").clicked() {
                                 action = Some(Action::CancelSignIn(sign_in.id, sign_in.attempt));
@@ -206,6 +218,10 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                 });
                 if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
                     if let Some(url) = &sign_in.url {
+                        if let Some(code) = &sign_in.code {
+                            ui.label("Enter this code on the page that opened in your browser:");
+                            ui.heading(code);
+                        }
                         ui.hyperlink_to("Open sign-in page", url);
                         ui.weak("Approve access in your browser, then return to Zoram.");
                     } else {
@@ -262,7 +278,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
 
 fn start_sign_in(app: &mut AtomApp, id: Uuid) {
     let attempt = Uuid::new_v4();
-    app.sign_in = Some(super::SignIn { id, attempt, url: None });
+    app.sign_in = Some(super::SignIn { id, attempt, url: None, code: None });
     app.sign_in_error = None;
     app.agent.send(Command::SignInIntegration { id, attempt });
 }
@@ -281,9 +297,45 @@ fn category_for(name: &str) -> &'static str {
     }
 }
 
-fn instant_oauth(name: &str) -> bool {
+fn dynamic_oauth(name: &str) -> bool {
     matches!(name, "Notion" | "Linear" | "Atlassian" | "Figma" | "Cloudflare" | "Stripe" |
-        "Intercom" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon")
+        "Intercom" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon" | "Context7")
+}
+
+fn google_client(existing: &[Integration]) -> Option<(String, String)> {
+    if let Some(id) = atom_core::login::google_client_id() {
+        return Some((id.into(), atom_core::login::google_client_secret().into()));
+    }
+    existing.iter().find_map(|i| match &i.kind {
+        Kind::McpOAuth { url, client_id, client_secret, .. } if atom_core::login::is_google_mcp(url) && !client_id.is_empty() => {
+            Some((client_id.clone(), client_secret.clone()))
+        }
+        _ => None,
+    })
+}
+
+/// Fills in everything that can be known without asking. Returns true when no
+/// form is needed and the browser sign-in can start straight away.
+fn prepare(name: &str, editor: &mut Editor, existing: &[Integration]) -> bool {
+    match &mut editor.fields {
+        Fields::OAuth { client_id, client_secret, url, .. } if atom_core::login::is_google_mcp(url) => {
+            match google_client(existing) {
+                Some((id, secret)) => {
+                    *client_id = id;
+                    *client_secret = secret;
+                    true
+                }
+                None => false,
+            }
+        }
+        Fields::Http { url, .. } if name == "GitHub" => atom_core::login::is_github_mcp(url) && atom_core::login::github_client_id().is_some(),
+        _ => dynamic_oauth(name),
+    }
+}
+
+fn ready_to_sign_in(name: &str, existing: &[Integration]) -> bool {
+    let mut editor = Editor::blank(name, catalog().into_iter().find(|(n, _, _)| *n == name).map(|(_, _, f)| f).unwrap_or_else(|| oauth_fields("")));
+    prepare(name, &mut editor, existing)
 }
 
 fn instant_anonymous(name: &str) -> bool {
@@ -460,7 +512,7 @@ fn oauth_fields(url: &str) -> Fields {
 }
 
 fn google_fields(url: &str, scopes: &str) -> Fields {
-    Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: scopes.into(), callback_port: "8719".into() }
+    Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: scopes.into(), callback_port: String::new() }
 }
 
 fn craft_fields(app: &str) -> Fields {
@@ -482,17 +534,17 @@ fn craft_fields(app: &str) -> Fields {
 
 fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
     vec![
-        ("Home Assistant", "Create a long-lived access token in Home Assistant under your profile, then enter your server URL and token.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
-        ("GitHub", "Create a GitHub personal access token with only the permissions you need. Paste it below. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
-        ("Context7", "Connect to Context7's hosted MCP server for library documentation. Visit https://context7.com/ for account and API key details.", Fields::Http { url: "https://mcp.context7.com/mcp".into(), token: String::new() }),
+        ("Home Assistant", "Enter your Home Assistant address, then sign in to Home Assistant in your browser.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
+        ("GitHub", "Sign in to GitHub in your browser and approve access. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
+        ("Context7", "Sign in to Context7 for up-to-date library documentation.", oauth_fields("https://mcp.context7.com/mcp/oauth")),
         ("Notion", "Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields("https://mcp.notion.com/mcp")),
         ("Linear", "Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields("https://mcp.linear.app/mcp")),
         ("Atlassian", "Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields("https://mcp.atlassian.com/v2/mcp")),
         ("Figma", "Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields("https://mcp.figma.com/mcp")),
-        ("Google Drive and Docs", "Google Workspace MCP is a developer preview. Enroll your account, enable the Drive and Drive MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing Drive files, including Docs; available operations depend on Google's MCP server. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://drivemcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/drive")),
-        ("Google Sheets", "Google Workspace MCP is a developer preview. Enroll your account, enable the Sheets and Sheets MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing spreadsheets. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
-        ("Gmail", "Google Workspace MCP is a developer preview. Enroll your account, enable the Gmail and Gmail MCP APIs, and configure Google Auth Platform, including the scopes below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. These scopes permit reading and modifying email and composing or sending messages. See https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server", google_fields("https://gmailmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
-        ("Google Calendar", "Google Workspace MCP is a developer preview. Enroll your account, enable the Calendar and Calendar MCP APIs, and configure Google Auth Platform, including the scope below and a test user if needed. Create an AI-agent OAuth web client with http://localhost:8719/callback as an authorized redirect; enter its ID and secret, save, then sign in. This scope permits reading and changing calendars. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://calendarmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/calendar")),
+        ("Google Drive and Docs", "Sign in with your Google account. Google Workspace MCP is a developer preview and must be enabled for your account. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://drivemcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/drive")),
+        ("Google Sheets", "Sign in with your Google account. Google Workspace MCP is a developer preview and must be enabled for your account. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
+        ("Gmail", "Sign in with your Google account. Google Workspace MCP is a developer preview and must be enabled for your account. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://gmailmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
+        ("Google Calendar", "Sign in with your Google account. Google Workspace MCP is a developer preview and must be enabled for your account. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://calendarmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/calendar")),
         ("Microsoft 365 Work IQ", "Microsoft's Work IQ connects to Microsoft 365, including Word, Excel, PowerPoint, Outlook and Teams; available tools depend on your tenant and preview access. Requires Node.js, a Microsoft work account, eligible licensing/billing and tenant administrator consent. Review Microsoft's terms, then run `npx -y @microsoft/workiq@1.0.1 accept-eula` and `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting. Linux may also require WebKitGTK 4.1. Sign-in from Zoram has not been verified. See https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/cli", Fields::Stdio { command_line: "npx -y @microsoft/workiq@1.0.1 mcp".into(), env_text: String::new() }),
         ("Microsoft Learn", "Search Microsoft's official documentation without an account.", Fields::Http { url: "https://learn.microsoft.com/api/mcp".into(), token: String::new() }),
         ("Cloudflare Docs", "Search Cloudflare's official documentation without an account.", Fields::Http { url: "https://docs.mcp.cloudflare.com/mcp".into(), token: String::new() }),
@@ -551,8 +603,12 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "URL", |ui| {
                     ui.add(egui::TextEdit::singleline(url).hint_text("http://homeassistant.local:8123"))
                 });
-                field(ui, "Access token", |ui| ui.add(egui::TextEdit::singleline(token).password(true)));
-                ui.weak("Create a long-lived access token in Home Assistant under your profile → Security.");
+                ui.weak("Zoram opens Home Assistant's own sign-in page and creates its access token for you.");
+                egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+                    field(ui, "Access token (leave empty to sign in with the browser)", |ui| {
+                        ui.add(egui::TextEdit::singleline(token).password(true))
+                    });
+                });
             }
             Fields::Stdio { command_line, env_text } => {
                 field(ui, "Command", |ui| {
@@ -581,17 +637,38 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "URL", |ui| {
                     ui.add(egui::TextEdit::singleline(url).password(editor.private_url).hint_text("https://example.com/mcp"))
                 });
-                field(ui, "Bearer token", |ui| {
-                    ui.add(egui::TextEdit::singleline(token).password(true).hint_text("optional"))
-                });
+                if atom_core::login::is_github_mcp(url) && atom_core::login::github_client_id().is_some() {
+                    egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+                        field(ui, "Personal access token (leave empty to sign in with the browser)", |ui| {
+                            ui.add(egui::TextEdit::singleline(token).password(true))
+                        });
+                    });
+                } else {
+                    field(ui, "Bearer token", |ui| {
+                        ui.add(egui::TextEdit::singleline(token).password(true).hint_text("optional"))
+                    });
+                }
             }
             Fields::OAuth { url, client_id, client_secret, scopes, callback_port } => {
-                field(ui, "HTTPS MCP URL", |ui| ui.text_edit_singleline(url));
-                field(ui, "Client ID (optional)", |ui| ui.text_edit_singleline(client_id));
-                field(ui, "Client secret (optional)", |ui| ui.add(egui::TextEdit::singleline(client_secret).password(true)));
-                field(ui, "Scopes (space-separated, optional)", |ui| ui.text_edit_singleline(scopes));
-                field(ui, "Callback port (optional)", |ui| ui.text_edit_singleline(callback_port));
-                ui.weak("Leave the client ID blank for dynamic registration. A fixed callback uses http://localhost:PORT/callback. Secrets and tokens are stored unencrypted in Zoram's config directory.");
+                let google = atom_core::login::is_google_mcp(url);
+                if google {
+                    ui.label("Google needs an OAuth client of type \"Desktop app\". Create one once in Google Cloud Console (APIs & Services → Credentials); Zoram reuses it for all Google services.");
+                    ui.hyperlink("https://console.cloud.google.com/apis/credentials");
+                    field(ui, "Client ID", |ui| ui.text_edit_singleline(client_id));
+                    field(ui, "Client secret", |ui| ui.add(egui::TextEdit::singleline(client_secret).password(true)));
+                }
+                let custom = editor.name.starts_with("Custom");
+                egui::CollapsingHeader::new("Advanced").default_open(custom).show(ui, |ui| {
+                    field(ui, "HTTPS MCP URL", |ui| ui.text_edit_singleline(url));
+                    if !google {
+                        field(ui, "Client ID (optional)", |ui| ui.text_edit_singleline(client_id));
+                        field(ui, "Client secret (optional)", |ui| ui.add(egui::TextEdit::singleline(client_secret).password(true)));
+                    }
+                    field(ui, "Scopes (space-separated, optional)", |ui| ui.text_edit_singleline(scopes));
+                    field(ui, "Callback port (optional)", |ui| ui.text_edit_singleline(callback_port));
+                    ui.weak("Leave the client ID blank for automatic registration. A fixed callback uses http://localhost:PORT/callback.");
+                });
+                ui.weak("Secrets and tokens are stored unencrypted in Zoram's config directory.");
             }
         }
         ui.checkbox(&mut editor.enabled, "Enabled");
@@ -620,7 +697,8 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
         });
         match result {
             Ok(integration) => {
-                let should_sign_in = editor.id.is_none() && integration.enabled && matches!(integration.kind, Kind::McpOAuth { .. });
+                let should_sign_in = editor.id.is_none() && integration.enabled
+                    && (matches!(integration.kind, Kind::McpOAuth { .. }) || integration.signed_out());
                 let id = integration.id;
                 match app.integrations.iter_mut().find(|i| i.id == integration.id) {
                     Some(existing) => *existing = integration,
@@ -751,8 +829,8 @@ mod tests {
             assert!(entries.iter().any(|(entry, _, _)| *entry == name));
             assert_eq!(category_for(name), category);
         }
-        assert!(instant_oauth("Notion"));
-        assert!(!instant_oauth("Gmail"));
+        assert!(dynamic_oauth("Notion"));
+        assert!(!dynamic_oauth("Gmail"));
         assert!(instant_anonymous("Microsoft Learn"));
         assert!(!instant_anonymous("Zoho Mail"));
     }

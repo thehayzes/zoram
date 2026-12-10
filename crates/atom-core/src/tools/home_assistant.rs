@@ -12,10 +12,7 @@ pub struct HomeAssistant {
 
 impl HomeAssistant {
     pub fn new(url: &str, token: &str) -> Self {
-        let mut base = url.trim().trim_end_matches('/').to_owned();
-        if !base.contains("://") {
-            base = format!("http://{base}");
-        }
+        let base = crate::login::home_assistant_base(url);
         Self { http: reqwest::Client::new(), base, token: token.trim().to_owned() }
     }
 
