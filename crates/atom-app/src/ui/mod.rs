@@ -60,6 +60,7 @@ impl AtomApp {
         theme::apply(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
+        crate::single::set_context(ctx.clone());
         let agent = atom_core::spawn(config.clone(), integrations.clone(), {
             let ctx = ctx.clone();
             move || ctx.request_repaint()

@@ -1,6 +1,7 @@
 // Release builds on Windows must not open a console window.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
+mod single;
 mod tray;
 mod ui;
 
@@ -8,6 +9,8 @@ use atom_core::Config;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    // Another Zoram is running: it was asked to show its window, so exit quietly.
+    let Some(_instance) = single::acquire() else { return Ok(()) };
     let config = Config::load().unwrap_or_else(|error| {
         eprintln!("atom: {error:#}; using default settings");
         Config::default()
