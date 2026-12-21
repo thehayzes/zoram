@@ -494,7 +494,7 @@ dependencies = [
 
 [[package]]
 name = "atom-app"
-version = "0.10.5"
+version = "0.10.6"
 dependencies = [
  "anyhow",
  "atom-core",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "atom-core"
-version = "0.10.5"
+version = "0.10.6"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -8249,7 +8249,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zoram-android"
-version = "0.10.5"
+version = "0.10.6"
 dependencies = [
  "atom-core",
  "jni 0.21.1",

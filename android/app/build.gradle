@@ -10,8 +10,8 @@ android {
         applicationId 'com.thehayzes.zoram'
         minSdk 26
         targetSdk 34
-        versionCode 3
-        versionName '0.10.5'
+        versionCode 4
+        versionName '0.10.6'
     }
 
     buildTypes {
