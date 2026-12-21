@@ -4,6 +4,64 @@ use tokio::net::TcpStream;
 
 pub const HELLO_REQUEST: u32 = 1;
 
+#[cfg(feature = "voice")]
+use {
+    axum as _,
+    hound as _,
+    mdns_sd as _,
+    prost as _,
+    rubato as _,
+    sherpa_rs as _,
+    snow as _,
+};
+
+#[async_trait::async_trait]
+pub trait Vad: Send + Sync {
+    async fn is_speech(&mut self, samples: &[i16]) -> Result<bool>;
+}
+
+#[async_trait::async_trait]
+pub trait Stt: Send + Sync {
+    async fn transcribe(&mut self, wav: &[u8]) -> Result<String>;
+}
+
+#[async_trait::async_trait]
+pub trait Tts: Send + Sync {
+    async fn synthesize(&mut self, text: &str) -> Result<Vec<u8>>;
+}
+
+#[async_trait::async_trait]
+pub trait Router: Send + Sync {
+    async fn route(&mut self, transcript: &str) -> Result<String>;
+}
+
+#[cfg(feature = "voice")]
+pub fn wav_bytes(sample_rate: u32, samples: &[i16]) -> Result<Vec<u8>> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = hound::WavWriter::new(&mut cursor, hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        }).context("create voice WAV writer")?;
+        for sample in samples {
+            writer.write_sample(*sample).context("write voice WAV sample")?;
+        }
+        writer.finalize().context("finalize voice WAV")?;
+    }
+    Ok(cursor.into_inner())
+}
+
+#[cfg(feature = "voice")]
+pub async fn serve_tts(bind: &str) -> Result<()> {
+    use axum::{routing::get, Router};
+
+    let app = Router::new().route("/health", get(|| async { "ok" }));
+    let listener = tokio::net::TcpListener::bind(bind).await.context("bind voice TTS server")?;
+    axum::serve(listener, app).await.context("serve voice TTS HTTP")
+}
+
 fn encode_varint(mut value: u64, output: &mut Vec<u8>) {
     loop {
         let mut byte = (value & 0x7f) as u8;
