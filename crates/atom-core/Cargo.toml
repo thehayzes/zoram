@@ -6,7 +6,7 @@ license.workspace = true
 
 [features]
 default = []
-voice = ["dep:axum", "dep:hound", "dep:mdns-sd", "dep:prost", "dep:rubato", "dep:snow", "dep:sherpa-rs"]
+voice = ["dep:axum", "dep:hound", "dep:mdns-sd", "dep:rubato", "dep:sherpa-rs"]
 integrations = ["dep:open", "dep:oauth2"]
 
 [dependencies]
@@ -31,22 +31,28 @@ tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"]
 axum = { version = "0.8", optional = true }
 hound = { version = "3.5", optional = true }
 mdns-sd = { version = "0.23.1", optional = true }
-prost = { version = "0.14", optional = true }
+prost = "0.14"
 rubato = { version = "0.16", optional = true }
-snow = { version = "0.10", optional = true }
+snow = "0.10"
 sherpa-rs = { version = "0.6.8", optional = true }
 open = { version = "5", optional = true }
 oauth2 = { version = "5", optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-keyring = "3.6.3"
 enigo = "0.6.1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["linux-native-sync-persistent", "crypto-rust"] }
+x11rb = "0.13"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.9.11"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-x11rb = "0.13"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }

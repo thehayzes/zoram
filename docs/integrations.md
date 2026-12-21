@@ -4,6 +4,33 @@ The current Zoram core already uses `rmcp` for MCP initialize, tool listing, std
 and Streamable HTTP transports, and OAuth-backed remote integrations. This milestone
 adds a bundled curated catalog and official MCP Registry search.
 
+## Implemented in this pass
+
+- The bundled catalog loader now supports optional icons, launch arguments, scopes,
+  and `needs_user_input` metadata while preserving bundled fallback behavior.
+- Official Registry responses are parsed from the `servers[].server` envelope, including
+  only valid remote URLs and structured package metadata (`registryType`, `identifier`,
+  version, runtime hint and transport). Package entries are never converted into fake
+  URLs or automatically launched.
+- OAuth refresh failures are surfaced to desktop and Android clients as
+  `Needs reconnect`, where browser sign-in is available.
+- `docs/integrations.md` records the authorization discovery and registration order
+  rather than assuming provider-specific behavior.
+
+The 2025-11-25 authorization spec requires protected-resource metadata discovery,
+authorization-server metadata discovery over OAuth/OIDC endpoints, OAuth 2.1 PKCE,
+and client registration via preregistration, Client ID Metadata Documents, or dynamic
+registration as supported. `rmcp` 3.12.1 is used for protected-resource discovery,
+authorization-server metadata, dynamic registration, PKCE, callback state validation,
+and refresh. Zoram still does not host a public HTTPS Client ID Metadata Document,
+and it cannot bundle a provider client ID until the provider has registered Zoram.
+
+Desktop OAuth credentials now use native `keyring-rs` backends: Windows Credential
+Manager, macOS Keychain, and Linux Secret Service/keyutils support. The existing
+`oauth/{integration-id}.json` credential files are migrated into the OS store on first
+desktop load and removed only after a successful save. Android retains its private
+file store because no OS keyring backend is available there.
+
 ## MCP authorization requirements
 
 The MCP 2025-11-25 authorization specification makes protected-resource metadata

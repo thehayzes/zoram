@@ -14,6 +14,8 @@ pub mod tools;
 pub mod update;
 pub mod voice;
 pub mod voice_config;
+#[cfg(feature = "voice")]
+pub mod voice_engine;
 
 pub use agent::{spawn, AgentHandle};
 pub use config::Config;

@@ -5,6 +5,9 @@ category = "Developer tools"
 transport = "remote"
 auth = "oauth"
 url = "https://api.githubcopilot.com/mcp/"
+icon = "github"
+args = []
+scopes = []
 
 [[servers]]
 id = "gitlab"
@@ -12,6 +15,7 @@ display_name = "GitLab"
 category = "Developer tools"
 transport = "remote"
 auth = "oauth"
+icon = "gitlab"
 
 [[servers]]
 id = "linear"
@@ -19,13 +23,16 @@ display_name = "Linear"
 category = "Productivity"
 transport = "remote"
 auth = "oauth"
+icon = "linear"
 
 [[servers]]
 id = "notion"
 display_name = "Notion"
 category = "Productivity"
-transport = "oauth"
+transport = "remote"
 auth = "oauth"
+url = "https://mcp.notion.com/mcp"
+icon = "notion"
 
 [[servers]]
 id = "slack"
@@ -33,6 +40,7 @@ display_name = "Slack"
 category = "Communication"
 transport = "remote"
 auth = "oauth"
+icon = "slack"
 
 [[servers]]
 id = "filesystem"
@@ -41,6 +49,8 @@ category = "Local utilities"
 transport = "stdio"
 auth = "none"
 command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem"]
+icon = "filesystem"
 
 [[servers]]
 id = "home-assistant"
@@ -48,6 +58,8 @@ display_name = "Home Assistant"
 category = "Smart home"
 transport = "remote"
 auth = "token"
+needs_user_input = true
+icon = "home-assistant"
 
 [[servers]]
 id = "context7"
@@ -55,6 +67,7 @@ display_name = "Context7"
 category = "Documentation"
 transport = "remote"
 auth = "none"
+icon = "context7"
 
 [[servers]]
 id = "playwright"
@@ -63,3 +76,5 @@ category = "Developer tools"
 transport = "stdio"
 auth = "none"
 command = "npx"
+args = ["-y", "@playwright/mcp@0.0.85"]
+icon = "playwright"

@@ -90,6 +90,7 @@ struct Agent {
     tools: Arc<Tools>,
     turn: Option<Turn>,
     connecting: Option<JoinHandle<()>>,
+    voice: Option<JoinHandle<()>>,
     integrations: Vec<Integration>,
     emitter: Emitter,
     connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>)>,
@@ -100,6 +101,24 @@ struct Agent {
 }
 
 impl Agent {
+    async fn reload_voice(&mut self) {
+        if let Some(task) = self.voice.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let emitter = self.emitter.clone();
+        let error_emitter = emitter.clone();
+        self.voice = Some(tokio::spawn(async move {
+            if let Err(error) = crate::voice::host_loop(move |name, status| {
+                emitter.emit(crate::Event::VoiceStatus { name, status });
+            }).await {
+                error_emitter.emit(crate::Event::VoiceStatus {
+                    name: "Voice".into(), status: format!("Host failed: {error:#}"),
+                });
+            }
+        }));
+    }
+
     fn start_turn(&mut self, text: String) {
         self.end_turn();
         self.history.lock().unwrap().push(Message::new(Role::User, text));
@@ -213,6 +232,7 @@ impl Agent {
             }
             Command::SetIntegrations(list) => self.set_integrations(list).await,
             Command::SetConfig(config) => self.config = config,
+            Command::ReloadVoice => self.reload_voice().await,
             Command::SearchRegistry(query) => {
                 let emitter = self.emitter.clone();
                 tokio::spawn(async move {
@@ -318,6 +338,7 @@ async fn run(
         tools: Arc::default(),
         turn: None,
         connecting: None,
+        voice: None,
         integrations,
         emitter,
         connected: connected_tx,
@@ -327,17 +348,7 @@ async fn run(
         sign_in_done: sign_in_done_tx,
     };
     agent.reconnect();
-    {
-        let emitter = agent.emitter.clone();
-        let error_emitter = emitter.clone();
-        tokio::spawn(async move {
-            if let Err(error) = crate::voice::host_loop(move |name, status| {
-                emitter.emit(crate::Event::VoiceStatus { name, status });
-            }).await {
-                error_emitter.emit(crate::Event::VoiceStatus { name: "Voice".into(), status: format!("Host failed: {error:#}") });
-            }
-        });
-    }
+    agent.reload_voice().await;
     if !cfg!(target_os = "android") && std::env::var_os("ATOM_NO_UPDATE_CHECK").is_none() {
         tokio::spawn(check_for_updates(agent.client.clone(), agent.update.clone(), agent.emitter.clone()));
     }
@@ -385,6 +396,10 @@ async fn run(
                 agent.end_turn();
             }
         }
+    }
+    if let Some(task) = agent.voice.take() {
+        task.abort();
+        let _ = task.await;
     }
 }
 

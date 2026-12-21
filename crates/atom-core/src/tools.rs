@@ -144,6 +144,11 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
         let secrets = private_secrets(integration);
         match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets)).await {
             Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
+            Ok(Err(error)) if matches!(integration.kind, Kind::McpOAuth { .. })
+                && (error.contains("Sign in") || error.contains("AuthorizationRequired") || error.contains("authorization required")) =>
+            {
+                (State::NeedsReconnect, None)
+            }
             Ok(Err(error)) => (State::Failed(redact(error, &secrets)), None),
             Err(_) => (State::Failed("timed out while connecting".into()), None),
         }
@@ -193,9 +198,10 @@ impl Tools {
 
 fn private_secrets(integration: &Integration) -> Vec<String> {
     let Kind::McpHttp { url, token } = &integration.kind else { return Vec::new() };
-    if !integration.private_url { return Vec::new(); }
-    let mut secrets = vec![url.trim().to_owned()];
+    let mut secrets = Vec::new();
+    if integration.private_url { secrets.push(url.trim().to_owned()); }
     if !token.is_empty() { secrets.push(token.clone()); }
+    if !integration.private_url { return secrets; }
     if let Ok(parsed) = reqwest::Url::parse(url) {
         if !parsed.username().is_empty() { secrets.push(parsed.username().to_owned()); }
         if let Some(password) = parsed.password() { secrets.push(password.to_owned()); }
@@ -468,6 +474,28 @@ mod tests {
         let mut schema = json!({"description": url, "nested": ["secret+value"]});
         redact_value(&mut schema, &secrets);
         assert_eq!(schema, json!({"description": "[redacted]", "nested": ["[redacted]"]}));
+    }
+
+    #[test]
+    fn public_mcp_url_does_not_expose_bearer_token() {
+        let integration = Integration::new("Server", Kind::McpHttp {
+            url: "https://example.com/mcp".into(), token: "bearer-secret".into(),
+        });
+        let secrets = private_secrets(&integration);
+        assert_eq!(
+            redact("https://example.com/mcp bearer-secret".into(), &secrets),
+            "https://example.com/mcp [redacted]"
+        );
+    }
+
+    #[test]
+    fn private_url_is_fully_redacted_when_it_contains_the_bearer_token() {
+        let url = "https://example.com/bearer-secret";
+        let mut integration = Integration::new("Server", Kind::McpHttp {
+            url: url.into(), token: "bearer-secret".into(),
+        });
+        integration.private_url = true;
+        assert_eq!(redact(url.into(), &private_secrets(&integration)), "[redacted]");
     }
 
     #[tokio::test]

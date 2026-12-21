@@ -28,6 +28,7 @@ fn event(event: Event) -> Value {
                 State::Disabled => "Disabled".into(),
                 State::Connecting => "Connecting".into(),
                 State::Connected { tools } => format!("Connected ({tools} tools)"),
+                State::NeedsReconnect => "Needs reconnect".into(),
                 State::Failed(error) => format!("Failed: {error}"),
             };
             json!({"id":status.id.to_string(), "status":text})
@@ -47,6 +48,32 @@ fn event(event: Event) -> Value {
 
 fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).ok_or_else(|| format!("Missing {key}"))
+}
+
+fn voice_satellites(values: &[Value]) -> Result<Vec<SatelliteConfig>, String> {
+    let mut satellites: Vec<SatelliteConfig> = Vec::new();
+    for value in values {
+        let name = required(value, "name")?.trim();
+        let host = required(value, "host")?.trim();
+        if name.is_empty() || host.is_empty() {
+            return Err("Enter a name and host for every satellite.".into());
+        }
+        if satellites.iter().any(|satellite| satellite.name.eq_ignore_ascii_case(name)) {
+            return Err("Satellite names must be unique.".into());
+        }
+        let port = required(value, "port")?.trim().parse::<u16>()
+            .ok().filter(|port| *port != 0)
+            .ok_or("Enter a satellite port between 1 and 65535.")?;
+        let key = required(value, "noise_psk")?.trim();
+        satellites.push(SatelliteConfig {
+            name: name.into(),
+            host: host.into(),
+            port,
+            noise_psk: (!key.is_empty()).then(|| key.to_owned()),
+            room: required(value, "room")?.trim().into(),
+        });
+    }
+    Ok(satellites)
 }
 
 fn request(value: Value) -> Result<Value, String> {
@@ -77,10 +104,11 @@ fn request(value: Value) -> Result<Value, String> {
             Ok(json!({}))
         }
         "voice_settings" => {
-            let voice = VoiceConfig::load().unwrap_or_default();
+            let voice = VoiceConfig::load().map_err(|e| format!("Could not load voice settings: {e:#}"))?;
             let satellite = voice.satellites.first().cloned();
             Ok(json!({
                 "host": satellite.as_ref().map(|s| s.host.as_str()).unwrap_or(""),
+                "satellites": voice.satellites,
                 "port": satellite.as_ref().map(|s| s.port).unwrap_or(6053),
                 "room": satellite.as_ref().map(|s| s.room.as_str()).unwrap_or(""),
                 "noise_psk": satellite.as_ref().and_then(|s| s.noise_psk.as_deref()).unwrap_or(""),
@@ -89,24 +117,41 @@ fn request(value: Value) -> Result<Value, String> {
                 "tts_command": voice.tts_command,
                 "tts_voice": voice.tts_voice,
                 "ha_url": voice.ha_url,
-                "ha_token": voice.ha_token
+                "ha_token": voice.ha_token,
+                "ha_first": voice.ha_first,
+                "http_bind": voice.http_bind
             }))
         }
         "save_voice" => {
             let voice_value = value["voice"].as_object().ok_or("Missing voice settings")?;
-            let mut voice = VoiceConfig::load().unwrap_or_default();
+            let mut voice = VoiceConfig::load().map_err(|e| format!("Could not load voice settings: {e:#}"))?;
             let host = voice_value.get("host").and_then(Value::as_str).unwrap_or("").trim().to_owned();
-            if !host.is_empty() {
-                let port = voice_value.get("port").and_then(Value::as_str).and_then(|p| p.parse().ok()).unwrap_or(6053);
+            if let Some(values) = voice_value.get("satellites") {
+                voice.satellites = voice_satellites(values.as_array().ok_or("Invalid satellites list")?)?;
+            } else if !host.is_empty() {
+                let port_text = voice_value.get("port").and_then(Value::as_str).unwrap_or("").trim();
+                let port = if port_text.is_empty() {
+                    6053
+                } else {
+                    port_text.parse::<u16>().ok().filter(|port| *port != 0)
+                        .ok_or("Enter a satellite port between 1 and 65535.")?
+                };
                 let room = voice_value.get("room").and_then(Value::as_str).unwrap_or("").to_owned();
                 let psk = voice_value.get("noise_psk").and_then(Value::as_str).unwrap_or("").trim().to_owned();
-                voice.satellites = vec![SatelliteConfig {
-                    name: room.clone(),
+                let satellite = SatelliteConfig {
+                    name: if room.trim().is_empty() { host.clone() } else { room.clone() },
                     host,
                     port,
                     noise_psk: (!psk.is_empty()).then_some(psk),
                     room,
-                }];
+                };
+                if let Some(first) = voice.satellites.first_mut() {
+                    *first = satellite;
+                } else {
+                    voice.satellites.push(satellite);
+                }
+            } else if !voice.satellites.is_empty() {
+                voice.satellites.remove(0);
             }
             voice.stt_model = voice_value.get("stt_model").and_then(Value::as_str).unwrap_or("").to_owned();
             voice.stt_command = voice_value.get("stt_command").and_then(Value::as_str).unwrap_or("").to_owned();
@@ -114,7 +159,14 @@ fn request(value: Value) -> Result<Value, String> {
             voice.tts_voice = voice_value.get("tts_voice").and_then(Value::as_str).unwrap_or("").to_owned();
             voice.ha_url = voice_value.get("ha_url").and_then(Value::as_str).unwrap_or("").to_owned();
             voice.ha_token = voice_value.get("ha_token").and_then(Value::as_str).unwrap_or("").to_owned();
+            if let Some(ha_first) = voice_value.get("ha_first").and_then(Value::as_bool) {
+                voice.ha_first = ha_first;
+            }
+            if let Some(bind) = voice_value.get("http_bind").and_then(Value::as_str) {
+                voice.http_bind = bind.trim().to_owned();
+            }
             voice.save().map_err(|e| format!("Could not save voice settings: {e:#}"))?;
+            app.agent.send(Command::ReloadVoice);
             Ok(json!({}))
         }
         "list" => Ok(json!(app.integrations)),
@@ -193,5 +245,24 @@ mod tests {
     fn missing_required_request_fields_are_errors() {
         assert!(request(json!({})).unwrap_err().contains("action"));
         assert!(required(&json!({"text": 1}), "text").is_err());
+    }
+
+    #[test]
+    fn validates_all_voice_satellites() {
+        let input = json!([
+            {"name":"Kitchen","host":"kitchen.local","port":"6053","room":"Kitchen","noise_psk":""},
+            {"name":"Study","host":"study.local","port":"6054","room":"Study","noise_psk":"key"}
+        ]);
+        let satellites = voice_satellites(input.as_array().unwrap()).unwrap();
+        assert_eq!(satellites.len(), 2);
+        assert_eq!(satellites[1].port, 6054);
+        assert_eq!(satellites[1].noise_psk.as_deref(), Some("key"));
+        let duplicate = json!([
+            {"name":"Kitchen","host":"one","port":"6053","room":"","noise_psk":""},
+            {"name":"kitchen","host":"two","port":"6053","room":"","noise_psk":""}
+        ]);
+        assert!(voice_satellites(duplicate.as_array().unwrap()).is_err());
+        let invalid = json!([{"name":"Study","host":"host","port":"0","room":"","noise_psk":""}]);
+        assert!(voice_satellites(invalid.as_array().unwrap()).is_err());
     }
 }

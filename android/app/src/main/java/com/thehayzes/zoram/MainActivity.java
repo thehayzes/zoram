@@ -39,6 +39,7 @@ public class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final ArrayList<ChatMessage> messages = new ArrayList<>();
     private final Map<String, String> statuses = new HashMap<>();
+    private final Map<String, String> voiceStatuses = new HashMap<>();
     private LinearLayout root, conversation;
     private ScrollView chatScroll;
     private EditText composer;
@@ -52,6 +53,10 @@ public class MainActivity extends Activity {
         final boolean user;
         String text;
         ChatMessage(boolean user, String text) { this.user = user; this.text = text; }
+    }
+
+    private static final class VoiceSatelliteInputs {
+        EditText name, host, port, room, key;
     }
 
     private final Runnable poll = new Runnable() {
@@ -258,8 +263,9 @@ public class MainActivity extends Activity {
                 if ("integrations".equals(screen)) showIntegrations();
                 break;
             case "voice_status":
+                voiceStatuses.put(event.optString("name"), event.optString("status"));
                 if ("voice".equals(screen) && voiceStatus != null) {
-                    voiceStatus.setText(event.optString("name") + ": " + event.optString("status"));
+                    updateVoiceStatus();
                 }
                 break;
             case "restore":
@@ -319,29 +325,78 @@ public class MainActivity extends Activity {
             page("Voice satellites");
             LinearLayout form = scrollPage();
             form.addView(label("Configure an ESPHome Voice PE or compatible satellite.", 15));
-            voiceStatus = label("Voice host status", 14);
+            form.addView(label("Voice processing is not yet available; connecting does not enable microphone or playback.", 13));
+            voiceStatus = label("", 14);
+            updateVoiceStatus();
             form.addView(voiceStatus);
-            EditText host = field(form, "Satellite host", voice.optString("host"), false);
-            EditText port = field(form, "Port", voice.optString("port", "6053"), false);
-            EditText room = field(form, "Room", voice.optString("room"), false);
-            EditText psk = field(form, "Noise PSK (optional)", voice.optString("noise_psk"), true);
+            LinearLayout satelliteForms = column();
+            form.addView(satelliteForms);
+            ArrayList<VoiceSatelliteInputs> satellites = new ArrayList<>();
+            JSONArray existing = voice.optJSONArray("satellites");
+            if (existing != null) {
+                for (int i = 0; i < existing.length(); i++) {
+                    addVoiceSatellite(satelliteForms, satellites, existing.getJSONObject(i));
+                }
+            }
+            form.addView(button("Add satellite", v -> addVoiceSatellite(satelliteForms, satellites, new JSONObject())));
+            EditText httpBind = field(form, "HTTP audio bind address", voice.optString("http_bind"), false);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
             EditText sttCommand = field(form, "STT command (optional)", voice.optString("stt_command"), false);
             EditText ttsCommand = field(form, "TTS command (optional)", voice.optString("tts_command"), false);
             EditText tts = field(form, "TTS voice", voice.optString("tts_voice"), false);
             EditText haUrl = field(form, "Home Assistant URL", voice.optString("ha_url"), false);
             EditText haToken = field(form, "Home Assistant token", voice.optString("ha_token"), true);
+            CheckBox haFirst = new CheckBox(this);
+            haFirst.setText("Route matched intents through Home Assistant first");
+            haFirst.setChecked(voice.optBoolean("ha_first", true));
+            form.addView(haFirst);
             form.addView(button("Save voice settings", v -> {
-                JSONObject updated = object("host", host.getText().toString().trim(),
-                        "port", port.getText().toString().trim(), "room", room.getText().toString().trim(),
-                        "noise_psk", psk.getText().toString().trim(), "stt_model", stt.getText().toString().trim(),
+                JSONArray updatedSatellites = new JSONArray();
+                for (VoiceSatelliteInputs satellite : satellites) {
+                    updatedSatellites.put(object(
+                            "name", satellite.name.getText().toString().trim(),
+                            "host", satellite.host.getText().toString().trim(),
+                            "port", satellite.port.getText().toString().trim(),
+                            "room", satellite.room.getText().toString().trim(),
+                            "noise_psk", satellite.key.getText().toString().trim()));
+                }
+                JSONObject updated = object("satellites", updatedSatellites,
+                        "http_bind", httpBind.getText().toString().trim(),
+                        "ha_first", haFirst.isChecked(), "stt_model", stt.getText().toString().trim(),
                         "stt_command", sttCommand.getText().toString().trim(),
                         "tts_command", ttsCommand.getText().toString().trim(),
                         "tts_voice", tts.getText().toString().trim(), "ha_url", haUrl.getText().toString().trim(),
                         "ha_token", haToken.getText().toString());
-                if (invoke(object("action", "save_voice", "voice", updated))) showChat();
+                if (invoke(object("action", "save_voice", "voice", updated))) {
+                    voiceStatuses.clear();
+                    showChat();
+                }
             }));
         } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void updateVoiceStatus() {
+        StringBuilder text = new StringBuilder();
+        for (Map.Entry<String, String> entry : voiceStatuses.entrySet()) {
+            if (text.length() > 0) text.append("\n");
+            text.append(entry.getKey()).append(": ").append(entry.getValue());
+        }
+        voiceStatus.setText(text.length() == 0 ? "Voice host status" : text.toString());
+    }
+
+    private void addVoiceSatellite(LinearLayout parent, ArrayList<VoiceSatelliteInputs> satellites, JSONObject value) {
+        LinearLayout form = column();
+        parent.addView(form);
+        VoiceSatelliteInputs inputs = new VoiceSatelliteInputs();
+        inputs.name = field(form, "Satellite name", value.optString("name"), false);
+        inputs.host = field(form, "Satellite host", value.optString("host"), false);
+        inputs.port = field(form, "Port", value.optString("port", "6053"), false);
+        inputs.room = field(form, "Room", value.optString("room"), false);
+        inputs.key = field(form, "Noise PSK (optional)", value.isNull("noise_psk") ? "" : value.optString("noise_psk"), true);
+        satellites.add(inputs);
+        form.addView(button("Remove satellite", v -> {
+            satellites.remove(inputs);
+            parent.removeView(form);
+        }));
     }
     private void showIntegrations() {
         try {

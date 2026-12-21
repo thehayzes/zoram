@@ -71,6 +71,8 @@ pub enum Command {
     SetIntegrations(Vec<Integration>),
     /// Apply saved model settings to future turns.
     SetConfig(crate::Config),
+    /// Restart satellite connections after voice settings have been saved.
+    ReloadVoice,
     SignInIntegration { id: uuid::Uuid, attempt: uuid::Uuid },
     CancelIntegrationSignIn { id: uuid::Uuid, attempt: uuid::Uuid },
     /// The user's answer to an [`Event::Approval`] request.

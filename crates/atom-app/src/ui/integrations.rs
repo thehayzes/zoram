@@ -97,6 +97,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
 fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.heading("Voice satellites");
     ui.label("Configure a Home Assistant Voice PE/ESPHome satellite for Zoram's native voice host.");
+    ui.weak("Voice processing is not yet available; connecting does not enable microphone or playback.");
+    if let Some(error) = &app.voice_load_error {
+        ui.colored_label(theme::ERROR, format!("Could not load voice settings: {error}"));
+    }
+    if let Some(status) = app.voice_status.get("Voice") {
+        ui.weak(status);
+    }
     ui.text_edit_singleline(&mut app.voice_config.http_bind);
     ui.label("HTTP audio bind address");
     ui.text_edit_singleline(&mut app.voice_config.stt_model);
@@ -109,7 +116,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.label("TTS voice");
     ui.text_edit_singleline(&mut app.voice_config.ha_url);
     ui.label("Home Assistant URL");
-    ui.text_edit_singleline(&mut app.voice_config.ha_token);
+    ui.add(egui::TextEdit::singleline(&mut app.voice_config.ha_token).password(true));
     ui.label("Home Assistant token");
     ui.checkbox(&mut app.voice_config.ha_first, "Route matched intents through Home Assistant first");
 
@@ -128,7 +135,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
         ui.label("Room");
         ui.text_edit_singleline(&mut editor.satellite_room);
         ui.label("Noise PSK (leave empty for plaintext)");
-        ui.text_edit_singleline(&mut editor.satellite_psk);
+        ui.add(egui::TextEdit::singleline(&mut editor.satellite_psk).password(true));
         let mut save = false;
         let mut cancel = false;
         ui.horizontal(|ui| {
@@ -136,29 +143,73 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
             cancel = ui.button("Cancel").clicked();
         });
         if save {
-            let port = editor.satellite_port.parse().unwrap_or(6053);
-            app.voice_config.satellites.push(atom_core::voice_config::SatelliteConfig {
-                name: editor.satellite_name.clone(),
-                host: editor.satellite_host.clone(),
-                port,
-                noise_psk: (!editor.satellite_psk.is_empty()).then(|| editor.satellite_psk.clone()),
-                room: editor.satellite_room.clone(),
-            });
-            app.voice_editor = None;
+            let port = if editor.satellite_port.trim().is_empty() {
+                Ok(6053)
+            } else {
+                editor.satellite_port.trim().parse::<u16>()
+            };
+            if editor.satellite_name.trim().is_empty() || editor.satellite_host.trim().is_empty() {
+                app.error = Some("Enter a satellite name and host.".into());
+            } else if app.voice_config.satellites.iter().enumerate().any(|(index, satellite)| {
+                Some(index) != editor.index && satellite.name.eq_ignore_ascii_case(editor.satellite_name.trim())
+            }) {
+                app.error = Some("Satellite names must be unique.".into());
+            } else if let Ok(port @ 1..=u16::MAX) = port {
+                let satellite = atom_core::voice_config::SatelliteConfig {
+                    name: editor.satellite_name.trim().to_owned(),
+                    host: editor.satellite_host.trim().to_owned(),
+                    port,
+                    noise_psk: (!editor.satellite_psk.trim().is_empty()).then(|| editor.satellite_psk.trim().to_owned()),
+                    room: editor.satellite_room.trim().to_owned(),
+                };
+                if let Some(index) = editor.index {
+                    app.voice_config.satellites[index] = satellite;
+                } else {
+                    app.voice_config.satellites.push(satellite);
+                }
+                app.voice_editor = None;
+                app.error = None;
+            } else {
+                app.error = Some("Enter a satellite port between 1 and 65535.".into());
+            }
         } else if cancel {
             app.voice_editor = None;
         }
     }
 
-    for satellite in &app.voice_config.satellites {
-        ui.label(format!("{} — {}:{} ({})", satellite.name, satellite.host, satellite.port, satellite.room));
+    let mut edit = None;
+    let mut remove = None;
+    for (index, satellite) in app.voice_config.satellites.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} — {}:{} ({})", satellite.name, satellite.host, satellite.port, satellite.room));
+            if ui.button("Edit").clicked() { edit = Some(index); }
+            if ui.button("Remove").clicked() { remove = Some(index); }
+        });
         if let Some(status) = app.voice_status.get(&satellite.name) {
             ui.weak(format!("Status: {status}"));
         }
     }
-    if ui.button("Save voice settings").clicked() {
+    if let Some(index) = edit {
+        let satellite = &app.voice_config.satellites[index];
+        app.voice_editor = Some(super::VoiceEditor {
+            index: Some(index),
+            satellite_name: satellite.name.clone(),
+            satellite_host: satellite.host.clone(),
+            satellite_port: satellite.port.to_string(),
+            satellite_room: satellite.room.clone(),
+            satellite_psk: satellite.noise_psk.clone().unwrap_or_default(),
+        });
+    } else if let Some(index) = remove {
+        app.voice_config.satellites.remove(index);
+        app.voice_editor = None;
+    }
+    if ui.add_enabled(app.voice_load_error.is_none(), egui::Button::new("Save voice settings")).clicked() {
         match app.voice_config.save() {
-            Ok(()) => app.error = None,
+            Ok(()) => {
+                app.voice_status.clear();
+                app.agent.send(Command::ReloadVoice);
+                app.error = None;
+            }
             Err(error) => app.error = Some(format!("Could not save voice settings: {error:#}")),
         }
     }
@@ -296,8 +347,12 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                             if ui.button("Cancel sign-in").clicked() {
                                 action = Some(Action::CancelSignIn(sign_in.id, sign_in.attempt));
                             }
-                        } else if ui.add_enabled(app.sign_in.is_none(), egui::Button::new("Sign in")).clicked() {
-                            action = Some(Action::SignIn(integration.id));
+                        } else {
+                            let reconnect = matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect));
+                            let label = if reconnect { "Reconnect" } else { "Sign in" };
+                            if ui.add_enabled(app.sign_in.is_none(), egui::Button::new(label)).clicked() {
+                                action = Some(Action::SignIn(integration.id));
+                            }
                         }
                     }
                     if app.confirm_delete == Some(integration.id) {
@@ -675,6 +730,7 @@ fn status_text(state: Option<&State>, enabled: bool) -> (egui::Color32, String) 
         Some(State::Connected { tools }) => {
             (theme::OK, format!("Connected, {tools} tool{}", if *tools == 1 { "" } else { "s" }))
         }
+        Some(State::NeedsReconnect) => (theme::WARN, "Needs reconnect".into()),
         Some(State::Failed(error)) => (theme::ERROR, format!("Failed: {error}")),
         Some(State::Disabled) => (theme::MUTED, "Disabled".into()),
         Some(State::Connecting) | None => (theme::WARN, "Connecting…".into()),

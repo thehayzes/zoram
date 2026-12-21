@@ -210,6 +210,8 @@ pub enum State {
     Disabled,
     Connecting,
     Connected { tools: usize },
+    /// Credentials expired or were revoked and the user must reconnect.
+    NeedsReconnect,
     Failed(String),
 }
 

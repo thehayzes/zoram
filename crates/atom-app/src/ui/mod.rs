@@ -41,6 +41,7 @@ pub struct AtomApp {
     catalog_query: String,
     registry_results: Vec<(String, Option<String>, Vec<String>)>,
     voice_config: atom_core::voice_config::VoiceConfig,
+    voice_load_error: Option<String>,
     voice_editor: Option<VoiceEditor>,
     voice_status: HashMap<String, String>,
     sign_in: Option<SignIn>,
@@ -61,6 +62,7 @@ pub struct AtomApp {
 
 #[derive(Clone, Default)]
 pub struct VoiceEditor {
+    pub index: Option<usize>,
     pub satellite_name: String,
     pub satellite_host: String,
     pub satellite_port: String,
@@ -78,6 +80,10 @@ impl AtomApp {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         });
+        let (voice_config, voice_load_error) = match atom_core::voice_config::VoiceConfig::load() {
+            Ok(config) => (config, None),
+            Err(error) => (atom_core::voice_config::VoiceConfig::default(), Some(format!("{error:#}"))),
+        };
 
         Self {
             agent,
@@ -89,8 +95,8 @@ impl AtomApp {
             model_config: None,
             catalog_query: String::new(),
             registry_results: Vec::new(),
-            voice_config: atom_core::voice_config::VoiceConfig::load()
-                .unwrap_or_default(),
+            voice_config,
+            voice_load_error,
             voice_editor: None,
             voice_status: HashMap::new(),
             sign_in: None,

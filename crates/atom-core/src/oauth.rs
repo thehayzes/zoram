@@ -33,6 +33,7 @@ struct FileStore {
 struct KeyringStore {
     entry: Arc<keyring::Entry>,
     url: String,
+    legacy_path: PathBuf,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -143,7 +144,12 @@ impl KeyringStore {
     fn new(id: Uuid, url: &str) -> Result<Self> {
         let entry = keyring::Entry::new("com.thehayzes.zoram", &id.to_string())
             .map_err(|error| anyhow!("could not open OS credential store: {error}"))?;
-        Ok(Self { entry: Arc::new(entry), url: url.into(), refresh_lock: lock_for(id) })
+        Ok(Self {
+            entry: Arc::new(entry),
+            url: url.into(),
+            legacy_path: credential_path(id)?,
+            refresh_lock: lock_for(id),
+        })
     }
 
     fn saved(&self) -> std::result::Result<Option<Saved>, AuthError> {
@@ -155,13 +161,43 @@ impl KeyringStore {
             Err(error) => Err(AuthError::CredentialStoreError(error.to_string())),
         }
     }
+
+    fn read_legacy_saved(path: &std::path::Path, url: &str) -> std::result::Result<Option<Saved>, AuthError> {
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(AuthError::CredentialStoreError(error.to_string())),
+        };
+        let saved: Saved = serde_json::from_slice(&data)
+            .map_err(|error| AuthError::CredentialStoreError(error.to_string()))?;
+        Ok((saved.url == url).then_some(saved))
+    }
+
+    fn remove_matching_legacy(&self) -> std::result::Result<(), AuthError> {
+        if Self::read_legacy_saved(&self.legacy_path, &self.url)?.is_some() {
+            remove_file(&self.legacy_path).map_err(|error| AuthError::CredentialStoreError(error.to_string()))?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(target_os = "android"))]
 #[async_trait]
 impl CredentialStore for KeyringStore {
     async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
-        Ok(self.saved()?.filter(|saved| saved.url == self.url).map(|saved| saved.credentials))
+        if let Some(saved) = self.saved()?.filter(|saved| saved.url == self.url) {
+            self.remove_matching_legacy()?;
+            return Ok(Some(saved.credentials));
+        }
+        let Some(saved) = KeyringStore::read_legacy_saved(&self.legacy_path, &self.url)? else {
+            return Ok(None);
+        };
+
+        self.save(saved.credentials.clone()).await?;
+        if let Err(error) = remove_file(&self.legacy_path) {
+            return Err(AuthError::CredentialStoreError(error.to_string()));
+        }
+        Ok(Some(saved.credentials))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
@@ -171,10 +207,14 @@ impl CredentialStore for KeyringStore {
     }
 
     async fn clear(&self) -> std::result::Result<(), AuthError> {
-        match self.entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(AuthError::CredentialStoreError(error.to_string())),
+        self.remove_matching_legacy()?;
+        if self.saved()?.is_some_and(|saved| saved.url == self.url) {
+            match self.entry.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => {}
+                Err(error) => return Err(AuthError::CredentialStoreError(error.to_string())),
+            }
         }
+        Ok(())
     }
 
     async fn acquire_refresh_guard(&self) -> std::result::Result<Option<rmcp::transport::auth::CredentialRefreshGuard>, AuthError> {
@@ -575,5 +615,59 @@ mod tests {
         assert!(validate_url("http://example.com/mcp").is_err());
         assert!(validate_url("https://user:pass@example.com/mcp").is_err());
         assert!(validate_url("https://example.com/mcp").is_ok());
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn legacy_credential_file_is_migrated_only_for_matching_url() {
+        let path = std::env::temp_dir().join(format!("atom-oauth-legacy-{}.json", Uuid::new_v4()));
+        let credentials: StoredCredentials = serde_json::from_value(serde_json::json!({
+            "client_id": "legacy-client",
+            "token_response": null,
+            "granted_scopes": [],
+            "token_received_at": null,
+            "issuer": null
+        })).unwrap();
+        std::fs::write(&path, serde_json::to_vec(&Saved {
+            url: "https://example.com/mcp".into(),
+            credentials,
+        }).unwrap()).unwrap();
+
+        assert!(KeyringStore::read_legacy_saved(&path, "https://example.com/mcp").unwrap().is_some());
+        assert!(KeyringStore::read_legacy_saved(&path, "https://different.example/mcp").unwrap().is_none());
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    async fn keyring_migration_and_clear_do_not_restore_legacy_credentials() {
+        let path = std::env::temp_dir().join(format!("atom-oauth-migration-{}.json", Uuid::new_v4()));
+        let url = "https://example.com/mcp";
+        let credentials: StoredCredentials = serde_json::from_value(serde_json::json!({
+            "client_id": "legacy-client",
+            "token_response": null,
+            "granted_scopes": [],
+            "token_received_at": null,
+            "issuer": null
+        })).unwrap();
+        let saved = serde_json::to_vec(&Saved { url: url.into(), credentials }).unwrap();
+        std::fs::write(&path, &saved).unwrap();
+        let entry = keyring::Entry::new_with_credential(Box::new(keyring::mock::MockCredential::default()));
+        let store = KeyringStore {
+            entry: Arc::new(entry),
+            url: url.into(),
+            legacy_path: path.clone(),
+            refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        assert!(store.load().await.unwrap().is_some());
+        assert!(!path.exists());
+        std::fs::write(&path, &saved).unwrap();
+        let other = KeyringStore { url: "https://other.example/mcp".into(), ..store.clone() };
+        other.clear().await.unwrap();
+        assert!(path.exists());
+        assert!(store.saved().unwrap().is_some());
+        store.clear().await.unwrap();
+        assert!(!path.exists());
+        assert!(store.load().await.unwrap().is_none());
     }
 }
