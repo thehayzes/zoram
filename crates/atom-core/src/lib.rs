@@ -2,6 +2,7 @@
 //! and the agent loop. Front ends talk to the core only through [`AgentHandle`].
 
 pub mod agent;
+pub mod catalog;
 pub mod config;
 pub mod integrations;
 pub mod llm;
@@ -11,6 +12,7 @@ pub mod oauth;
 pub mod protocol;
 pub mod tools;
 pub mod update;
+pub mod voice;
 
 pub use agent::{spawn, AgentHandle};
 pub use config::Config;

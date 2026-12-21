@@ -1,0 +1,65 @@
+[[servers]]
+id = "github"
+display_name = "GitHub"
+category = "Developer tools"
+transport = "remote"
+auth = "oauth"
+url = "https://api.githubcopilot.com/mcp/"
+
+[[servers]]
+id = "gitlab"
+display_name = "GitLab"
+category = "Developer tools"
+transport = "remote"
+auth = "oauth"
+
+[[servers]]
+id = "linear"
+display_name = "Linear"
+category = "Productivity"
+transport = "remote"
+auth = "oauth"
+
+[[servers]]
+id = "notion"
+display_name = "Notion"
+category = "Productivity"
+transport = "oauth"
+auth = "oauth"
+
+[[servers]]
+id = "slack"
+display_name = "Slack"
+category = "Communication"
+transport = "remote"
+auth = "oauth"
+
+[[servers]]
+id = "filesystem"
+display_name = "Filesystem"
+category = "Local utilities"
+transport = "stdio"
+auth = "none"
+command = "npx"
+
+[[servers]]
+id = "home-assistant"
+display_name = "Home Assistant"
+category = "Smart home"
+transport = "remote"
+auth = "token"
+
+[[servers]]
+id = "context7"
+display_name = "Context7"
+category = "Documentation"
+transport = "remote"
+auth = "none"
+
+[[servers]]
+id = "playwright"
+display_name = "Playwright"
+category = "Developer tools"
+transport = "stdio"
+auth = "none"
+command = "npx"
