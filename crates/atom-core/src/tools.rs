@@ -5,7 +5,7 @@ use futures_util::future::join_all;
 use futures_util::{FutureExt, TryFutureExt};
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -46,7 +46,7 @@ struct ToolDef {
 }
 
 enum Backend {
-    Mcp { client: McpClient, secrets: Vec<String> },
+    Mcp { client: McpClient, secrets: Vec<String>, destructive: HashSet<String> },
     Browser { client: McpClient, output_dir: std::path::PathBuf },
     HomeAssistant(HomeAssistant),
     #[cfg(not(target_os = "android"))]
@@ -57,6 +57,7 @@ enum Backend {
 struct Route {
     backend: Arc<Backend>,
     tool: String,
+    integration: String,
     /// The user must approve each call before it runs.
     ask: bool,
 }
@@ -88,6 +89,10 @@ impl Tools {
                 Some(Computer::describe(&route.tool, &args))
             }
             Backend::Browser { .. } => Some(format!("Browser action: {}\nArguments: {}", route.tool, arguments)),
+            Backend::Mcp { secrets, .. } => Some(redact(
+                format!("MCP action on {}: {}\nArguments: {}", route.integration, route.tool, arguments),
+                secrets,
+            )),
             _ => None,
         }
     }
@@ -105,7 +110,7 @@ impl Tools {
 
         let (limit, run) = match route.backend.as_ref() {
             Backend::HomeAssistant(ha) => (CALL_TIMEOUT, ha.call(&route.tool, arguments).map_ok(Output::text).boxed()),
-            Backend::Mcp { client, secrets } => {
+            Backend::Mcp { client, secrets, .. } => {
                 (CALL_TIMEOUT, call_mcp(client, &route.tool, arguments)
                     .map(move |result| result.map(|text| Output::text(redact(text, secrets)))
                         .map_err(|error| redact(error, secrets))).boxed())
@@ -161,10 +166,13 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
         statuses.push(IntegrationStatus { id: integration.id, state });
         if let Some((backend, defs)) = connected {
             let backend = Arc::new(backend);
-            let prefix = sanitize(&integration.name);
             let ask = matches!(integration.kind, Kind::Computer { confirm: true } | Kind::Browser { confirm: true });
             for def in defs {
-                tools.add(&prefix, backend.clone(), def, ask);
+                let needs_approval = match backend.as_ref() {
+                    Backend::Mcp { destructive, .. } => integration.confirm_destructive && destructive.contains(&def.name),
+                    _ => ask,
+                };
+                tools.add(&integration.name, backend.clone(), def, needs_approval);
             }
         }
     }
@@ -179,8 +187,8 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
 }
 
 impl Tools {
-    fn add(&mut self, prefix: &str, backend: Arc<Backend>, def: ToolDef, ask: bool) {
-        let base = truncate_name(&format!("{prefix}__{}", sanitize(&def.name)));
+    fn add(&mut self, integration: &str, backend: Arc<Backend>, def: ToolDef, ask: bool) {
+        let base = truncate_name(&format!("{}__{}", sanitize(integration), sanitize(&def.name)));
         let mut name = base.clone();
         let mut n = 2;
         while self.routes.contains_key(&name) {
@@ -192,7 +200,7 @@ impl Tools {
             "type": "function",
             "function": { "name": name, "description": def.description, "parameters": def.schema },
         }));
-        self.routes.insert(name, Route { backend, tool: def.name, ask });
+        self.routes.insert(name, Route { backend, tool: def.name, integration: integration.into(), ask });
     }
 }
 
@@ -271,18 +279,18 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
             let output = dir.to_str().ok_or("browser output directory is not valid UTF-8")?;
             let args = vec!["-y".into(), "@playwright/mcp@0.0.85".into(), "--output-dir".into(), output.into()];
             let client = mcp_stdio("npx", &args, &Default::default()).await?;
-            let defs = list_mcp_tools(&client).await?;
+            let (defs, _) = list_mcp_tools(&client).await?;
             Ok((Backend::Browser { client: Arc::new(client), output_dir: dir }, defs))
         }
         #[cfg(not(target_os = "android"))]
         Kind::McpStdio { command, args, env } => {
             let client = mcp_stdio(command, args, env).await?;
-            let defs = list_mcp_tools(&client).await?;
-            Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new() }, defs))
+            let (defs, destructive) = list_mcp_tools(&client).await?;
+            Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new(), destructive }, defs))
         }
         Kind::McpHttp { url, token } => {
             let client = mcp_http(url, token).await?;
-            let mut defs = list_mcp_tools(&client).await?;
+            let (mut defs, destructive) = list_mcp_tools(&client).await?;
             for def in &mut defs {
                 if redact(def.name.clone(), secrets) != def.name {
                     return Err("MCP server exposed a private credential in a tool name.".into());
@@ -290,7 +298,7 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
                 def.description = redact(std::mem::take(&mut def.description), secrets);
                 redact_value(&mut def.schema, secrets);
             }
-            Ok((Backend::Mcp { client: Arc::new(client), secrets: secrets.to_vec() }, defs))
+            Ok((Backend::Mcp { client: Arc::new(client), secrets: secrets.to_vec(), destructive }, defs))
         }
         Kind::McpOAuth { url, client_secret, .. } => {
             use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -302,8 +310,8 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
                 StreamableHttpClientTransportConfig::with_uri(url.trim().to_owned()),
             );
             let service = ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
-            let defs = list_mcp_tools(&service).await?;
-            Ok((Backend::Mcp { client: Arc::new(service), secrets: Vec::new() }, defs))
+            let (defs, destructive) = list_mcp_tools(&service).await?;
+            Ok((Backend::Mcp { client: Arc::new(service), secrets: Vec::new(), destructive }, defs))
         }
     }
 }
@@ -345,16 +353,27 @@ async fn mcp_http(url: &str, token: &str) -> Result<RunningService<RoleClient, (
     ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
 }
 
-async fn list_mcp_tools(client: &RunningService<RoleClient, ()>) -> Result<Vec<ToolDef>, String> {
+fn mcp_needs_approval(annotations: Option<&rmcp::model::ToolAnnotations>) -> bool {
+    let read_only = annotations.and_then(|a| a.read_only_hint).unwrap_or(false);
+    let destructive = annotations.and_then(|a| a.destructive_hint).unwrap_or(true);
+    !read_only && destructive
+}
+
+async fn list_mcp_tools(client: &RunningService<RoleClient, ()>) -> Result<(Vec<ToolDef>, HashSet<String>), String> {
     let tools = client.list_all_tools().await.map_err(|e| format!("could not list tools: {e}"))?;
-    Ok(tools
-        .into_iter()
-        .map(|tool| ToolDef {
-            description: tool.description.map(|d| d.to_string()).unwrap_or_default(),
-            schema: Value::Object((*tool.input_schema).clone()),
-            name: tool.name.to_string(),
-        })
-        .collect())
+    let mut destructive = HashSet::new();
+    let defs = tools.into_iter()
+        .map(|tool| {
+            if mcp_needs_approval(tool.annotations.as_ref()) {
+                destructive.insert(tool.name.to_string());
+            }
+            ToolDef {
+                description: tool.description.map(|d| d.to_string()).unwrap_or_default(),
+                schema: Value::Object((*tool.input_schema).clone()),
+                name: tool.name.to_string(),
+            }
+        }).collect();
+    Ok((defs, destructive))
 }
 
 async fn call_mcp(
@@ -460,6 +479,23 @@ fn truncate(mut text: String, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_annotation_defaults_and_precedence() {
+        for (annotations, expected) in [
+            (json!(null), true),
+            (json!({}), true),
+            (json!({"readOnlyHint": false}), true),
+            (json!({"readOnlyHint": true}), false),
+            (json!({"destructiveHint": false}), false),
+            (json!({"destructiveHint": true}), true),
+            (json!({"readOnlyHint": true, "destructiveHint": true}), false),
+            (json!({"readOnlyHint": false, "destructiveHint": false}), false),
+        ] {
+            let parsed: Option<rmcp::model::ToolAnnotations> = serde_json::from_value(annotations).unwrap();
+            assert_eq!(mcp_needs_approval(parsed.as_ref()), expected);
+        }
+    }
 
     #[test]
     fn private_mcp_url_is_redacted_from_errors_and_results() {

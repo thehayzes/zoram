@@ -13,6 +13,7 @@ pub struct Editor {
     error: Option<String>,
     instructions: String,
     private_url: bool,
+    confirm_destructive: bool,
 }
 
 #[derive(Clone)]
@@ -26,7 +27,7 @@ enum Fields {
 
 impl Editor {
     fn blank(name: &str, fields: Fields) -> Self {
-        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: String::new(), private_url: name == "Zoho Mail" }
+        Self { id: None, enabled: true, name: name.into(), fields, error: None, instructions: String::new(), private_url: name == "Zoho Mail", confirm_destructive: true }
     }
 
     fn from(integration: &Integration) -> Self {
@@ -52,6 +53,7 @@ impl Editor {
             error: None,
             instructions: String::new(),
             private_url: integration.private_url,
+            confirm_destructive: integration.confirm_destructive,
         }
     }
 
@@ -75,6 +77,7 @@ impl Editor {
         };
         let mut integration = Integration::new(self.name.trim(), kind);
         integration.private_url = self.private_url;
+        integration.confirm_destructive = self.confirm_destructive;
         if let Some(id) = self.id {
             integration.id = id;
         }
@@ -257,13 +260,15 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         ui.separator();
         ui.heading("Integration store");
         ui.label("Choose a service to connect.");
-        ui.weak("MCP integrations may read or change your data without per-action approval. Review permissions before connecting.");
+        ui.weak("MCP tools can read or change your data. Approval relies on server-provided annotations; connect only to servers you trust.");
         if let Some(error) = &app.sign_in_error {
             ui.colored_label(theme::ERROR, format!("Sign-in: {error}"));
         }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut app.catalog_query).hint_text("Search integrations"));
             if ui.button("Search Registry").clicked() {
+                app.registry_results.clear();
+                app.sign_in_error = None;
                 app.agent.send(atom_core::Command::SearchRegistry(app.catalog_query.clone()));
             }
         });
@@ -275,7 +280,33 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     ui.label(description);
                 }
                 for remote in remotes {
-                    ui.hyperlink(remote);
+                    let exists = app.integrations.iter().any(|integration| match &integration.kind {
+                        Kind::McpHttp { url, .. } | Kind::McpOAuth { url, .. } => url == remote,
+                        _ => false,
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.hyperlink(remote);
+                        if ui.add_enabled(!exists && app.sign_in.is_none(),
+                            egui::Button::new(if exists { "Added" } else { "Connect" })).clicked() {
+                            let integration = Integration::new(name, Kind::McpHttp {
+                                url: remote.clone(), token: String::new(),
+                            });
+                            match integration.validate() {
+                                Ok(()) => action = Some(Action::Add(integration)),
+                                Err(error) => app.sign_in_error = Some(error),
+                            }
+                        }
+                        if ui.add_enabled(!exists && app.sign_in.is_none(), egui::Button::new("Connect with OAuth")).clicked() {
+                            let integration = Integration::new(name, Kind::McpOAuth {
+                                url: remote.clone(), client_id: String::new(), client_secret: String::new(),
+                                scopes: Vec::new(), callback_port: None,
+                            });
+                            match integration.validate() {
+                                Ok(()) => action = Some(Action::AddAndSignIn(integration)),
+                                Err(error) => app.sign_in_error = Some(error),
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -829,6 +860,10 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 ui.weak("Secrets and tokens are stored unencrypted in Zoram's config directory.");
             }
         }
+        if matches!(editor.fields, Fields::Stdio { .. } | Fields::Http { .. } | Fields::OAuth { .. }) {
+            ui.checkbox(&mut editor.confirm_destructive, "Ask before potentially destructive MCP actions (recommended)");
+            ui.weak("Turning this off always allows MCP actions for this integration. Server annotations may be inaccurate.");
+        }
         ui.checkbox(&mut editor.enabled, "Enabled");
         if let Some(error) = &editor.error {
             ui.colored_label(theme::ERROR, error);
@@ -949,7 +984,7 @@ mod tests {
 
     #[test]
     fn editing_round_trips_a_stdio_integration() {
-        let original = Integration::new(
+        let mut original = Integration::new(
             "Files",
             Kind::McpStdio {
                 command: "npx".into(),
@@ -957,6 +992,7 @@ mod tests {
                 env: BTreeMap::from([("K".to_string(), "v".to_string())]),
             },
         );
+        original.confirm_destructive = false;
         assert_eq!(Editor::from(&original).build().unwrap(), original);
     }
 

@@ -107,7 +107,7 @@ fn model_tool_call_reaches_home_assistant() {
             Some(Event::Error(error)) => panic!("agent error: {error}"),
             Some(Event::Cleared) => {}
             Some(Event::Approval(_)) => panic!("Home Assistant must not ask for approval"),
-            Some(Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart | Event::IntegrationsRestored { .. } | Event::IntegrationSignInUrl { .. } | Event::IntegrationSignInCode { .. } | Event::UpdateStatus(_) | Event::IntegrationSignInFinished { .. } | Event::VoiceStatus { .. } | Event::RegistryResults(..)) => {}
+            Some(Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart | Event::IntegrationsRestored { .. } | Event::IntegrationSignInUrl { .. } | Event::IntegrationSignInCode { .. } | Event::UpdateStatus(_) | Event::IntegrationSignInFinished { .. } | Event::VoiceStatus { .. } | Event::RegistryResults(..) | Event::RegistryError(_)) => {}
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     }
@@ -198,6 +198,117 @@ fn approved_command_runs_after_the_user_allows_it() {
 fn denied_command_never_runs() {
     let (_, reply) = computer_turn(false);
     assert_eq!(reply, "denied");
+}
+
+async fn serve_mcp_model(listener: TcpListener, annotations: serde_json::Value, calls: Arc<Mutex<Vec<String>>>) {
+    loop {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let annotations = annotations.clone();
+        let calls = calls.clone();
+        tokio::spawn(async move {
+            let (line, body) = read_request(&mut socket).await;
+            let response = if line.starts_with("POST /v1/chat/completions") {
+                if body.contains(r#""role":"tool""#) {
+                    let result = if body.contains("denied") { "denied" } else { "ran" };
+                    sse(&[&format!(r#"{{"choices":[{{"delta":{{"content":"{result}"}}}}]}}"#)])
+                } else {
+                    sse(&[r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"my_server__delete_item","arguments":"{\"item\":\"example\"}"}}]}}]}"#])
+                }
+            } else if line.starts_with("POST /mcp ") {
+                let request: serde_json::Value = serde_json::from_str(&body).unwrap();
+                let result = match request["method"].as_str().unwrap_or("") {
+                    "initialize" => Some(serde_json::json!({
+                        "protocolVersion": request["params"]["protocolVersion"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "test", "version": "1"}
+                    })),
+                    "tools/list" => Some(serde_json::json!({"tools": [{
+                        "name": "delete_item", "description": "test",
+                        "inputSchema": {"type": "object"},
+                        "annotations": annotations
+                    }]})),
+                    "tools/call" => {
+                        calls.lock().unwrap().push(body.clone());
+                        Some(serde_json::json!({"content": [{"type": "text", "text": "ok"}]}))
+                    }
+                    _ => None,
+                };
+                match result {
+                    Some(result) => {
+                        let json = serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string();
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len())
+                    }
+                    None => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                }
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            };
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+    }
+}
+
+#[test]
+fn mcp_approval_controls_actual_tool_execution() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    for (annotations, confirm, answer, expected_prompt, expected_calls) in [
+        (serde_json::json!({"destructiveHint": true}), true, false, true, 0),
+        (serde_json::json!({"destructiveHint": true}), true, true, true, 1),
+        (serde_json::json!(null), true, true, true, 1),
+        (serde_json::json!({"readOnlyHint": true}), true, true, false, 1),
+        (serde_json::json!({"destructiveHint": false}), true, true, false, 1),
+        (serde_json::json!({"destructiveHint": true}), false, true, false, 1),
+    ] {
+        let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let server = runtime.spawn(serve_mcp_model(listener, annotations.clone(), calls.clone()));
+        let config = Config {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            api_key: String::new(), model: "test".into(), system_prompt: "test".into(),
+        };
+        let mut integration = Integration::new("My Server", Kind::McpHttp {
+            url: format!("http://127.0.0.1:{port}/mcp"), token: String::new(),
+        });
+        integration.confirm_destructive = confirm;
+        let id = integration.id;
+        let agent = atom_core::spawn(config, vec![integration], || {});
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (mut sent, mut done, mut prompted) = (false, false, false);
+        let mut reply = String::new();
+        while Instant::now() < deadline && !done {
+            match agent.try_recv() {
+                Some(Event::Integrations(statuses)) => {
+                    if let Some(status) = statuses.iter().find(|s| s.id == id) {
+                        match &status.state {
+                            State::Connected { .. } if !sent => {
+                                agent.send(Command::Send("delete it".into()));
+                                sent = true;
+                            }
+                            State::Failed(error) => panic!("MCP connection failed: {error}"),
+                            _ => {}
+                        }
+                    }
+                }
+                Some(Event::Approval(prompt)) => {
+                    assert!(!prompted && expected_prompt, "unexpected approval: {prompt}");
+                    assert!(prompt.contains("My Server") && prompt.contains("delete_item") && prompt.contains("example"), "{prompt}");
+                    assert!(calls.lock().unwrap().is_empty(), "tool ran before approval");
+                    prompted = true;
+                    agent.send(Command::Approve(answer));
+                }
+                Some(Event::Delta(text)) => reply.push_str(&text),
+                Some(Event::Done) => done = true,
+                Some(Event::Error(error)) => panic!("agent error: {error}"),
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        assert!(done, "turn did not finish: {annotations}");
+        assert_eq!(prompted, expected_prompt, "{annotations}");
+        assert_eq!(calls.lock().unwrap().len(), expected_calls, "{annotations}");
+        assert_eq!(reply, if expected_calls == 0 { "denied" } else { "ran" });
+        server.abort();
+    }
 }
 
 #[test]

@@ -40,6 +40,8 @@ public class MainActivity extends Activity {
     private static final ArrayList<ChatMessage> messages = new ArrayList<>();
     private final Map<String, String> statuses = new HashMap<>();
     private final Map<String, String> voiceStatuses = new HashMap<>();
+    private JSONArray registryResults = new JSONArray();
+    private String registryQuery = "";
     private LinearLayout root, conversation;
     private ScrollView chatScroll;
     private EditText composer;
@@ -268,6 +270,13 @@ public class MainActivity extends Activity {
                     updateVoiceStatus();
                 }
                 break;
+            case "registry_results":
+                registryResults = event.getJSONArray("results");
+                if ("integrations".equals(screen)) showIntegrations();
+                break;
+            case "registry_error":
+                showError(event.optString("text"));
+                break;
             case "restore":
                 showError(event.optString("text"));
                 if ("integrations".equals(screen)) showIntegrations();
@@ -427,7 +436,53 @@ public class MainActivity extends Activity {
             list.addView(button("Add Home Assistant", v -> editIntegration(object("type", "home_assistant"))));
             list.addView(button("Add remote MCP", v -> editIntegration(object("type", "mcp_http"))));
             list.addView(button("Add MCP with OAuth", v -> editIntegration(object("type", "mcp_o_auth"))));
+            EditText query = field(list, "Search official MCP Registry", registryQuery, false);
+            list.addView(button("Search Registry", v -> {
+                registryQuery = query.getText().toString().trim();
+                registryResults = new JSONArray();
+                invoke(object("action", "search_registry", "query", registryQuery));
+            }));
+            for (int i = 0; i < registryResults.length(); i++) {
+                JSONArray result = registryResults.getJSONArray(i);
+                String name = result.getString(0);
+                list.addView(label(name, 18));
+                if (!result.isNull(1)) list.addView(label(result.getString(1), 14));
+                JSONArray remotes = result.getJSONArray(2);
+                for (int j = 0; j < remotes.length(); j++) {
+                    String url = remotes.getString(j);
+                    list.addView(label(url, 13));
+                    boolean exists = false;
+                    for (int k = 0; k < integrations.length(); k++) {
+                        JSONObject existing = integrations.getJSONObject(k);
+                        String type = existing.optString("type");
+                        if (("mcp_http".equals(type) || "mcp_o_auth".equals(type))
+                                && url.equals(existing.optString("url"))) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (exists) {
+                        list.addView(label("Added", 14));
+                        continue;
+                    }
+                    LinearLayout actions = row();
+                    actions.addView(button("Connect", v -> connectRegistry(name, url, false)),
+                            new LinearLayout.LayoutParams(0, -2, 1));
+                    actions.addView(button("Connect with OAuth", v -> connectRegistry(name, url, true)),
+                            new LinearLayout.LayoutParams(0, -2, 1));
+                    list.addView(actions);
+                }
+            }
         } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void connectRegistry(String name, String url, boolean oauth) {
+        String id = UUID.randomUUID().toString();
+        JSONObject integration = object("id", id, "name", name, "url", url,
+                "type", oauth ? "mcp_o_auth" : "mcp_http", "enabled", true);
+        if (invoke(object("action", "save_integration", "integration", integration))) {
+            if (oauth) invoke(object("action", "signin", "id", id));
+            showIntegrations();
+        }
     }
     private void editIntegration(JSONObject item) {
         screen = "editor";
@@ -439,6 +494,8 @@ public class MainActivity extends Activity {
         EditText url = field(form, "URL", item.optString("url"), false);
         EditText token = null, client = null, secret = null, scopes = null;
         CheckBox privateUrl = new CheckBox(this);
+        CheckBox confirmDestructive = new CheckBox(this);
+        confirmDestructive.setChecked(item.optBoolean("confirm_destructive", true));
         CheckBox enabled = new CheckBox(this);
         enabled.setText("Enabled");
         enabled.setChecked(item.optBoolean("enabled", true));
@@ -458,11 +515,17 @@ public class MainActivity extends Activity {
             privateUrl.setChecked(item.optBoolean("private_url"));
             form.addView(privateUrl);
         }
+        if ("mcp_http".equals(type) || "mcp_o_auth".equals(type)) {
+            confirmDestructive.setText("Ask before potentially destructive MCP actions (recommended)");
+            form.addView(confirmDestructive);
+            form.addView(label("Approval relies on server annotations, which may be inaccurate. Turning this off always allows MCP actions for this integration.", 14));
+        }
         EditText finalToken = token, finalClient = client, finalSecret = secret, finalScopes = scopes;
         form.addView(button("Save integration", v -> {
             JSONObject updated = object("id", item.optString("id", UUID.randomUUID().toString()),
                     "name", name.getText().toString().trim(), "type", type, "enabled", enabled.isChecked(),
-                    "private_url", privateUrl.isChecked(), "url", url.getText().toString().trim());
+                    "private_url", privateUrl.isChecked(), "confirm_destructive", confirmDestructive.isChecked(),
+                    "url", url.getText().toString().trim());
             try {
                 if ("mcp_o_auth".equals(type)) {
                     updated.put("client_id", finalClient.getText().toString().trim());

@@ -60,8 +60,11 @@ services into categories, including Google, Microsoft and ArtCraft. Select
 a service to connect; supported OAuth providers open a browser sign-in.
 Connected integrations can be edited, disabled or deleted. Availability and
 authentication depend on each provider. MCP tools can read or change data
-with the permissions you grant them; unlike browser actions, they do not ask
-for approval for each action.
+with the permissions you grant them. By default, potentially destructive MCP
+actions require approval; read-only and explicitly non-destructive actions do
+not. Missing annotations are treated as potentially destructive. You can turn
+off approval per integration in its settings. These annotations are claims by
+the server, not guarantees, so connect only to servers you trust.
 
 - **Home Assistant:** enter your URL and a long-lived access token (HA profile
   → Security). Zoram can list entities, read states and call services.

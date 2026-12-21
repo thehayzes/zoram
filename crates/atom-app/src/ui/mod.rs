@@ -194,6 +194,7 @@ impl AtomApp {
                     self.voice_status.insert(name, status);
                 }
                 Event::RegistryResults(results) => self.registry_results = results,
+                Event::RegistryError(error) => self.sign_in_error = Some(error),
             }
         }
     }

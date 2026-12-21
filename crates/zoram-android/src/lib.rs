@@ -42,6 +42,7 @@ fn event(event: Event) -> Value {
             json!({"type":"signin_finished", "error":result.err()}),
         Event::VoiceStatus { name, status } => json!({"type":"voice_status", "name":name, "status":status}),
         Event::RegistryResults(results) => json!({"type":"registry_results", "results":results}),
+        Event::RegistryError(error) => json!({"type":"registry_error", "text":error}),
         Event::UpdateAvailable(_) | Event::UpdateStatus(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart => json!({"type":"ignored"}),
     }
 }
@@ -191,6 +192,10 @@ fn request(value: Value) -> Result<Value, String> {
         "cancel" => { app.agent.send(Command::Cancel); Ok(json!({})) }
         "clear" => { app.agent.send(Command::Clear); Ok(json!({})) }
         "approve" => { app.agent.send(Command::Approve(value["allowed"].as_bool().ok_or("Missing approval")?)); Ok(json!({})) }
+        "search_registry" => {
+            app.agent.send(Command::SearchRegistry(required(&value, "query")?.to_owned()));
+            Ok(json!({}))
+        }
         "signin" => {
             let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
             app.agent.send(Command::SignInIntegration { id, attempt: uuid::Uuid::new_v4() });
@@ -245,6 +250,18 @@ mod tests {
     fn missing_required_request_fields_are_errors() {
         assert!(request(json!({})).unwrap_err().contains("action"));
         assert!(required(&json!({"text": 1}), "text").is_err());
+    }
+
+    #[test]
+    fn reports_registry_results_and_errors_separately_from_chat() {
+        let results = event(Event::RegistryResults(vec![(
+            "Example".into(), Some("Example server".into()), vec!["https://example.com/mcp".into()],
+        )]));
+        assert_eq!(results["type"], "registry_results");
+        assert_eq!(results["results"][0][2][0], "https://example.com/mcp");
+        let error = event(Event::RegistryError("Registry unavailable".into()));
+        assert_eq!(error["type"], "registry_error");
+        assert_eq!(error["text"], "Registry unavailable");
     }
 
     #[test]

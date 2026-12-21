@@ -118,4 +118,5 @@ pub enum Event {
     /// A native voice satellite connection status.
     VoiceStatus { name: String, status: String },
     RegistryResults(Vec<(String, Option<String>, Vec<String>)>),
+    RegistryError(String),
 }

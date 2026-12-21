@@ -15,6 +15,9 @@ pub struct Integration {
     /// The remote URL itself contains a credential.
     #[serde(default)]
     pub private_url: bool,
+    /// Ask before potentially destructive MCP tool calls.
+    #[serde(default = "yes")]
+    pub confirm_destructive: bool,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -76,7 +79,7 @@ fn yes() -> bool {
 
 impl Integration {
     pub fn new(name: impl Into<String>, kind: Kind) -> Self {
-        Self { id: Uuid::new_v4(), name: name.into(), enabled: true, private_url: false, kind }
+        Self { id: Uuid::new_v4(), name: name.into(), enabled: true, private_url: false, confirm_destructive: true, kind }
     }
 
     /// Whether "Sign in" opens a browser to obtain this integration's credentials.
@@ -252,6 +255,7 @@ mod tests {
         let item: Integration = serde_json::from_str(json).unwrap();
         assert_eq!(item.kind, Kind::Computer { confirm: true });
         assert!(!item.private_url);
+        assert!(item.confirm_destructive);
     }
 
     #[test]
@@ -260,9 +264,11 @@ mod tests {
             url: "https://example.com/secret".into(), token: String::new(),
         });
         item.private_url = true;
+        item.confirm_destructive = false;
         let restored: Integration = serde_json::from_str(&serde_json::to_string(&item).unwrap()).unwrap();
         assert_eq!(restored, item);
         assert!(restored.private_url);
+        assert!(!restored.confirm_destructive);
     }
 
     #[test]

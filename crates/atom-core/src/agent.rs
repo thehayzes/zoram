@@ -90,6 +90,7 @@ struct Agent {
     tools: Arc<Tools>,
     turn: Option<Turn>,
     connecting: Option<JoinHandle<()>>,
+    registry_search: Option<JoinHandle<()>>,
     voice: Option<JoinHandle<()>>,
     integrations: Vec<Integration>,
     emitter: Emitter,
@@ -234,14 +235,17 @@ impl Agent {
             Command::SetConfig(config) => self.config = config,
             Command::ReloadVoice => self.reload_voice().await,
             Command::SearchRegistry(query) => {
+                if let Some(task) = self.registry_search.take() {
+                    task.abort();
+                }
                 let emitter = self.emitter.clone();
-                tokio::spawn(async move {
+                self.registry_search = Some(tokio::spawn(async move {
                     match crate::catalog::search_registry(&reqwest::Client::new(), &query).await {
                         Ok(results) => emitter.emit(Event::RegistryResults(results.into_iter()
                             .map(|server| (server.name, server.description, server.remotes)).collect())),
-                        Err(error) => emitter.emit(Event::Error(format!("Registry search failed: {error:#}"))),
+                        Err(error) => emitter.emit(Event::RegistryError(format!("Registry search failed: {error:#}"))),
                     }
-                });
+                }));
             }
             Command::SignInIntegration { id, attempt } => {
                 if let Some((_, task)) = self.sign_ins.remove(&id) {
@@ -338,6 +342,7 @@ async fn run(
         tools: Arc::default(),
         turn: None,
         connecting: None,
+        registry_search: None,
         voice: None,
         integrations,
         emitter,
@@ -398,6 +403,10 @@ async fn run(
         }
     }
     if let Some(task) = agent.voice.take() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = agent.registry_search.take() {
         task.abort();
         let _ = task.await;
     }
