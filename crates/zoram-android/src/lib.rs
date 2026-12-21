@@ -1,4 +1,5 @@
 use atom_core::{AgentHandle, Command, Config, Event, Integration, Kind, State};
+use atom_core::voice_config::{SatelliteConfig, VoiceConfig};
 use jni::{objects::{JClass, JString}, sys::jstring, JNIEnv};
 use serde_json::{json, Value};
 use std::sync::{Mutex, OnceLock};
@@ -71,6 +72,43 @@ fn request(value: Value) -> Result<Value, String> {
             }
             config.save().map_err(|e| format!("Could not save settings: {e:#}"))?;
             app.agent.send(Command::SetConfig(config));
+            Ok(json!({}))
+        }
+        "voice_settings" => {
+            let voice = VoiceConfig::load().unwrap_or_default();
+            let satellite = voice.satellites.first().cloned();
+            Ok(json!({
+                "host": satellite.as_ref().map(|s| s.host.as_str()).unwrap_or(""),
+                "port": satellite.as_ref().map(|s| s.port).unwrap_or(6053),
+                "room": satellite.as_ref().map(|s| s.room.as_str()).unwrap_or(""),
+                "noise_psk": satellite.as_ref().and_then(|s| s.noise_psk.as_deref()).unwrap_or(""),
+                "stt_model": voice.stt_model,
+                "tts_voice": voice.tts_voice,
+                "ha_url": voice.ha_url,
+                "ha_token": voice.ha_token
+            }))
+        }
+        "save_voice" => {
+            let voice_value = value["voice"].as_object().ok_or("Missing voice settings")?;
+            let mut voice = VoiceConfig::load().unwrap_or_default();
+            let host = voice_value.get("host").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+            if !host.is_empty() {
+                let port = voice_value.get("port").and_then(Value::as_str).and_then(|p| p.parse().ok()).unwrap_or(6053);
+                let room = voice_value.get("room").and_then(Value::as_str).unwrap_or("").to_owned();
+                let psk = voice_value.get("noise_psk").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+                voice.satellites = vec![SatelliteConfig {
+                    name: room.clone(),
+                    host,
+                    port,
+                    noise_psk: (!psk.is_empty()).then_some(psk),
+                    room,
+                }];
+            }
+            voice.stt_model = voice_value.get("stt_model").and_then(Value::as_str).unwrap_or("").to_owned();
+            voice.tts_voice = voice_value.get("tts_voice").and_then(Value::as_str).unwrap_or("").to_owned();
+            voice.ha_url = voice_value.get("ha_url").and_then(Value::as_str).unwrap_or("").to_owned();
+            voice.ha_token = voice_value.get("ha_token").and_then(Value::as_str).unwrap_or("").to_owned();
+            voice.save().map_err(|e| format!("Could not save voice settings: {e:#}"))?;
             Ok(json!({}))
         }
         "list" => Ok(json!(app.integrations)),

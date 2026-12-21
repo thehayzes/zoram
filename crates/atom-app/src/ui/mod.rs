@@ -39,6 +39,8 @@ pub struct AtomApp {
     config: Config,
     model_config: Option<Config>,
     catalog_query: String,
+    voice_config: atom_core::voice_config::VoiceConfig,
+    voice_editor: Option<VoiceEditor>,
     sign_in: Option<SignIn>,
     sign_in_error: Option<String>,
     busy: bool,
@@ -53,6 +55,15 @@ pub struct AtomApp {
     update: Option<String>,
     updating: bool,
     update_status: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct VoiceEditor {
+    pub satellite_name: String,
+    pub satellite_host: String,
+    pub satellite_port: String,
+    pub satellite_room: String,
+    pub satellite_psk: String,
 }
 
 impl AtomApp {
@@ -75,6 +86,9 @@ impl AtomApp {
             config,
             model_config: None,
             catalog_query: String::new(),
+            voice_config: atom_core::voice_config::VoiceConfig::load()
+                .unwrap_or_default(),
+            voice_editor: None,
             sign_in: None,
             sign_in_error: None,
             busy: false,

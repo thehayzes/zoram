@@ -146,6 +146,7 @@ public class MainActivity extends Activity {
         LinearLayout actions = row();
         actions.setPadding(dp(12), 0, dp(12), 0);
         actions.addView(button("Model", v -> showSettings()), new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(button("Voice", v -> showVoice()), new LinearLayout.LayoutParams(0, -2, 1));
         actions.addView(button("Integrations", v -> showIntegrations()), new LinearLayout.LayoutParams(0, -2, 1));
         actions.addView(button("New chat", v -> new AlertDialog.Builder(this)
                 .setMessage("Clear this conversation?").setNegativeButton("Cancel", null)
@@ -302,6 +303,31 @@ public class MainActivity extends Activity {
                 JSONObject updated = object("base_url", url.getText().toString().trim(), "model", model.getText().toString().trim(),
                         "api_key", key.getText().toString(), "system_prompt", prompt.getText().toString());
                 if (invoke(object("action", "save_settings", "config", updated))) showChat();
+            }));
+        } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void showVoice() {
+        try {
+            JSONObject voice = (JSONObject) call(object("action", "voice_settings"));
+            screen = "voice";
+            page("Voice satellites");
+            LinearLayout form = scrollPage();
+            form.addView(label("Configure an ESPHome Voice PE or compatible satellite.", 15));
+            EditText host = field(form, "Satellite host", voice.optString("host"), false);
+            EditText port = field(form, "Port", voice.optString("port", "6053"), false);
+            EditText room = field(form, "Room", voice.optString("room"), false);
+            EditText psk = field(form, "Noise PSK (optional)", voice.optString("noise_psk"), true);
+            EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
+            EditText tts = field(form, "TTS voice", voice.optString("tts_voice"), false);
+            EditText haUrl = field(form, "Home Assistant URL", voice.optString("ha_url"), false);
+            EditText haToken = field(form, "Home Assistant token", voice.optString("ha_token"), true);
+            form.addView(button("Save voice settings", v -> {
+                JSONObject updated = object("host", host.getText().toString().trim(),
+                        "port", port.getText().toString().trim(), "room", room.getText().toString().trim(),
+                        "noise_psk", psk.getText().toString().trim(), "stt_model", stt.getText().toString().trim(),
+                        "tts_voice", tts.getText().toString().trim(), "ha_url", haUrl.getText().toString().trim(),
+                        "ha_token", haToken.getText().toString());
+                if (invoke(object("action", "save_voice", "voice", updated))) showChat();
             }));
         } catch (Exception e) { showError(e.getMessage()); }
     }

@@ -61,6 +61,29 @@ impl VoiceConfig {
     pub fn from_toml(text: &str) -> anyhow::Result<Self> {
         Ok(toml::from_str(text)?)
     }
+
+    pub fn path() -> anyhow::Result<std::path::PathBuf> {
+        let dirs = directories::ProjectDirs::from("com", "thehayzes", "Zoram")
+            .ok_or_else(|| anyhow::anyhow!("could not locate Zoram config directory"))?;
+        Ok(dirs.config_dir().join("voice.toml"))
+    }
+
+    pub fn load() -> anyhow::Result<Self> {
+        let path = Self::path()?;
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        Self::from_toml(&std::fs::read_to_string(&path)?)
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        let path = Self::path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, toml::to_string_pretty(self)?)
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]

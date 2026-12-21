@@ -94,6 +94,69 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
     });
 }
 
+fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
+    ui.heading("Voice satellites");
+    ui.label("Configure a Home Assistant Voice PE/ESPHome satellite for Zoram's native voice host.");
+    ui.text_edit_singleline(&mut app.voice_config.http_bind);
+    ui.label("HTTP audio bind address");
+    ui.text_edit_singleline(&mut app.voice_config.stt_model);
+    ui.label("STT model directory");
+    ui.text_edit_singleline(&mut app.voice_config.tts_voice);
+    ui.label("TTS voice");
+    ui.text_edit_singleline(&mut app.voice_config.ha_url);
+    ui.label("Home Assistant URL");
+    ui.text_edit_singleline(&mut app.voice_config.ha_token);
+    ui.label("Home Assistant token");
+    ui.checkbox(&mut app.voice_config.ha_first, "Route matched intents through Home Assistant first");
+
+    if app.voice_editor.is_none() {
+        if ui.button("Add satellite").clicked() {
+            app.voice_editor = Some(super::VoiceEditor::default());
+        }
+    } else {
+        let editor = app.voice_editor.as_mut().expect("voice editor");
+        ui.label("Satellite name");
+        ui.text_edit_singleline(&mut editor.satellite_name);
+        ui.label("Host");
+        ui.text_edit_singleline(&mut editor.satellite_host);
+        ui.label("Port");
+        ui.text_edit_singleline(&mut editor.satellite_port);
+        ui.label("Room");
+        ui.text_edit_singleline(&mut editor.satellite_room);
+        ui.label("Noise PSK (leave empty for plaintext)");
+        ui.text_edit_singleline(&mut editor.satellite_psk);
+        let mut save = false;
+        let mut cancel = false;
+        ui.horizontal(|ui| {
+            save = ui.button("Save satellite").clicked();
+            cancel = ui.button("Cancel").clicked();
+        });
+        if save {
+            let port = editor.satellite_port.parse().unwrap_or(6053);
+            app.voice_config.satellites.push(atom_core::voice_config::SatelliteConfig {
+                name: editor.satellite_name.clone(),
+                host: editor.satellite_host.clone(),
+                port,
+                noise_psk: (!editor.satellite_psk.is_empty()).then(|| editor.satellite_psk.clone()),
+                room: editor.satellite_room.clone(),
+            });
+            app.voice_editor = None;
+        } else if cancel {
+            app.voice_editor = None;
+        }
+    }
+
+    for satellite in &app.voice_config.satellites {
+        ui.label(format!("{} — {}:{} ({})", satellite.name, satellite.host, satellite.port, satellite.room));
+    }
+    if ui.button("Save voice settings").clicked() {
+        match app.voice_config.save() {
+            Ok(()) => app.error = None,
+            Err(error) => app.error = Some(format!("Could not save voice settings: {error:#}")),
+        }
+    }
+}
+
 enum Action {
     Toggle(usize),
     Edit(usize),
@@ -131,6 +194,8 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         }
         ui.separator();
         controls(ui, app);
+        ui.separator();
+        voice_settings(ui, app);
         ui.separator();
         ui.heading("Integration store");
         ui.label("Choose a service to connect.");
