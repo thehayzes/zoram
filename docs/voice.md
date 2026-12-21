@@ -31,6 +31,19 @@ Subscribing replaces another voice-assistant client on the device, so the host
 must not claim a satellite until the pipeline can process its audio. Models and
 real Voice PE hardware are required for end-to-end verification.
 
+The standalone pipeline now includes bounded 16 kHz PCM capture with VAD
+endpointing, transcription, routing and synthesis stages. Its Home Assistant
+router explicitly selects the built-in local agent and only falls back when HA
+returns `no_intent_match`; other HA errors are not retried as actions. These
+stages are tested with mock engines and a mock HA server, but are not yet
+connected to satellite audio or the application's LLM agent.
+
+For media-player playback, the feature-gated clip server converts Piper's WAV
+output to FLAC with the pure-Rust `flacenc` encoder and serves bounded,
+short-lived clips at unguessable URLs. This is not yet wired to ESPHome TTS
+events. Clip delivery is HTTP: use a trusted network, since anyone who obtains
+a URL before it expires can fetch that audio.
+
 Voice settings, including the Home Assistant token and satellite encryption
 keys, are stored in `voice.toml`, not the OS credential store. On Unix the file
 is restricted to the current user; on Android it is in app-private storage.

@@ -2,6 +2,19 @@ use anyhow::{bail, Context, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+mod capture;
+#[cfg(feature = "voice")]
+mod clips;
+#[cfg(feature = "voice")]
+mod pipeline;
+mod router;
+pub use capture::{CaptureResult, UtteranceCapture};
+#[cfg(feature = "voice")]
+pub use clips::{ClipServer, ClipStore};
+#[cfg(feature = "voice")]
+pub use pipeline::{run_utterance, AudioInput, PipelineEvent};
+pub use router::HomeAssistantRouter;
+
 pub const HELLO_REQUEST: u32 = 1;
 
 #[cfg(feature = "voice")]
@@ -249,6 +262,7 @@ enum SatelliteTransport {
 struct SatelliteClient {
     stream: TcpStream,
     transport: SatelliteTransport,
+    incoming: Vec<u8>,
 }
 
 async fn read_noise_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
@@ -290,26 +304,66 @@ impl SatelliteClient {
     }
 
     async fn receive(&mut self) -> Result<(u32, Vec<u8>)> {
+        loop {
+            if let Some(frame) = self.try_receive()? {
+                return Ok(frame);
+            }
+            let mut chunk = [0; 8192];
+            let n = self.stream.read(&mut chunk).await.context("read ESPHome frame")?;
+            if n == 0 {
+                bail!("ESPHome connection closed");
+            }
+            self.incoming.extend_from_slice(&chunk[..n]);
+        }
+    }
+
+    fn try_receive(&mut self) -> Result<Option<(u32, Vec<u8>)>> {
         match &mut self.transport {
-            SatelliteTransport::Plain => read_frame(&mut self.stream).await,
+            SatelliteTransport::Plain => {
+                if self.incoming.is_empty() { return Ok(None); }
+                if self.incoming[0] != 0 { bail!("invalid ESPHome prefix {}", self.incoming[0]); }
+                let Some((payload_len, len_bytes)) = partial_varint(&self.incoming[1..])? else { return Ok(None) };
+                if payload_len > 1024 * 1024 { bail!("ESPHome frame exceeds the maximum size"); }
+                let type_start = 1 + len_bytes;
+                let Some((message_type, type_bytes)) = partial_varint(&self.incoming[type_start..])? else { return Ok(None) };
+                let message_type = u32::try_from(message_type).context("ESPHome message type is too large")?;
+                let payload_start = type_start + type_bytes;
+                let end = payload_start + payload_len as usize;
+                if self.incoming.len() < end { return Ok(None); }
+                let payload = self.incoming[payload_start..end].to_vec();
+                self.incoming.drain(..end);
+                Ok(Some((message_type, payload)))
+            }
             SatelliteTransport::Encrypted(noise) => {
-                let frame = read_noise_frame(&mut self.stream).await?;
-                let mut plaintext = vec![0; 65535];
-                let length = noise.read_message(&frame, &mut plaintext)
+                if self.incoming.is_empty() { return Ok(None); }
+                if self.incoming[0] != 1 { bail!("invalid ESPHome Noise frame marker"); }
+                if self.incoming.len() < 3 { return Ok(None); }
+                let length = usize::from(u16::from_be_bytes([self.incoming[1], self.incoming[2]]));
+                if self.incoming.len() < length + 3 { return Ok(None); }
+                let mut plaintext = vec![0; length];
+                let decoded = noise.read_message(&self.incoming[3..length + 3], &mut plaintext)
                     .context("decode ESPHome Noise message")?;
-                plaintext.truncate(length);
-                if plaintext.len() < 4 {
-                    bail!("ESPHome Noise message header is incomplete");
-                }
+                self.incoming.drain(..length + 3);
+                plaintext.truncate(decoded);
+                if plaintext.len() < 4 { bail!("ESPHome Noise message header is incomplete"); }
                 let message_type = u16::from_be_bytes([plaintext[0], plaintext[1]]);
                 let payload_len = usize::from(u16::from_be_bytes([plaintext[2], plaintext[3]]));
                 if plaintext.len() != payload_len + 4 {
                     bail!("ESPHome Noise payload length does not match its header");
                 }
-                Ok((u32::from(message_type), plaintext[4..].to_vec()))
+                Ok(Some((u32::from(message_type), plaintext[4..].to_vec())))
             }
         }
     }
+}
+
+fn partial_varint(bytes: &[u8]) -> Result<Option<(u64, usize)>> {
+    for (index, &byte) in bytes.iter().take(10).enumerate() {
+        if index == 9 && byte > 1 { bail!("ESPHome varint is too large"); }
+        if byte & 0x80 == 0 { return decode_varint(&bytes[..=index]).map(Some); }
+    }
+    if bytes.len() >= 10 { bail!("ESPHome varint is too large"); }
+    Ok(None)
 }
 
 async fn connect_satellite(
@@ -351,7 +405,7 @@ async fn connect_satellite(
         } else {
             SatelliteTransport::Plain
         };
-        let mut client = SatelliteClient { stream, transport };
+        let mut client = SatelliteClient { stream, transport, incoming: Vec::new() };
         client.send(HELLO_REQUEST, &hello_payload("Zoram")).await?;
         let (message_type, payload) = client.receive().await?;
         if message_type != 2 {
@@ -503,6 +557,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_receive_preserves_fragmented_and_coalesced_frames() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel();
+        let (continue_tx, continue_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let frame = encode_frame(90, &[1, 2, 3, 4]);
+            stream.write_all(&frame[..4]).await.unwrap();
+            sent_tx.send(()).unwrap();
+            continue_rx.await.unwrap();
+            let mut rest = frame[4..].to_vec();
+            rest.extend(encode_frame(7, &[]));
+            stream.write_all(&rest).await.unwrap();
+        });
+        let stream = TcpStream::connect(address).await.unwrap();
+        let mut client = SatelliteClient { stream, transport: SatelliteTransport::Plain, incoming: Vec::new() };
+        sent_rx.await.unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), client.receive()).await.is_err());
+        continue_tx.send(()).unwrap();
+        assert_eq!(client.receive().await.unwrap(), (90, vec![1, 2, 3, 4]));
+        assert_eq!(client.receive().await.unwrap(), (7, vec![]));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn connects_to_noise_satellite_with_configured_key() {
         async fn receive(stream: &mut TcpStream) -> Vec<u8> {
             assert_eq!(stream.read_u8().await.unwrap(), 1);
@@ -527,6 +607,8 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (sent_tx, sent_rx) = tokio::sync::oneshot::channel();
+        let (continue_tx, continue_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             assert!(receive(&mut stream).await.is_empty());
@@ -554,14 +636,25 @@ mod tests {
             let hello = [0, 2, 0, 4, 8, 1, 16, 16];
             let size = transport.write_message(&hello, &mut plaintext).unwrap();
             send(&mut stream, &plaintext[..size]).await;
+            let size = transport.write_message(&[0, 106, 0, 2, 1, 2], &mut plaintext).unwrap();
+            let mut frame = vec![1];
+            frame.extend_from_slice(&(size as u16).to_be_bytes());
+            frame.extend_from_slice(&plaintext[..size]);
+            stream.write_all(&frame[..5]).await.unwrap();
+            sent_tx.send(()).unwrap();
+            continue_rx.await.unwrap();
+            stream.write_all(&frame[5..]).await.unwrap();
         });
         let satellite = crate::voice_config::SatelliteConfig {
             name: "test".into(), host: "127.0.0.1".into(), port,
             noise_psk: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
             room: String::new(),
         };
-        let client = connect_satellite(&satellite).await;
-        assert!(client.is_ok(), "Noise connection failed");
+        let mut client = connect_satellite(&satellite).await.expect("Noise connection failed");
+        sent_rx.await.unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(50), client.receive()).await.is_err());
+        continue_tx.send(()).unwrap();
+        assert_eq!(client.receive().await.unwrap(), (106, vec![1, 2]));
         server.await.unwrap();
     }
 
