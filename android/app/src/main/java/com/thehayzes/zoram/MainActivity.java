@@ -34,9 +34,21 @@ import java.util.Map;
 import java.util.UUID;
 
 public class MainActivity extends Activity {
-    private static final int INK = Color.rgb(27, 38, 42);
-    private static final int PALE = Color.rgb(232, 247, 244);
+    private static final int INK = Color.rgb(18, 18, 18);
+    private static final int PAPER = Color.rgb(248, 248, 246);
+    private static final int PANEL = Color.WHITE;
+    private static final int LINE = Color.rgb(218, 218, 213);
+    private static final int PALE = Color.rgb(238, 238, 234);
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private int thinkingFrame;
+    private final Runnable thinkingDots = new Runnable() {
+        @Override public void run() {
+            if (!running || !"chat".equals(screen)) return;
+            String[] dots = {"", ".", "..", "..."};
+            status.setText("Zoram is thinking" + dots[thinkingFrame++ % dots.length]);
+            handler.postDelayed(this, 320);
+        }
+    };
     private static final ArrayList<ChatMessage> messages = new ArrayList<>();
     private final Map<String, String> statuses = new HashMap<>();
     private LinearLayout root, conversation;
@@ -116,16 +128,24 @@ public class MainActivity extends Activity {
         button.setText(text);
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
+        button.setTextColor(PANEL);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(INK);
+        background.setCornerRadius(0);
+        background.setStroke(dp(1), INK);
+        button.setBackground(background);
+        button.setStateListAnimator(null);
         button.setOnClickListener(action);
         return button;
     }
     private void page(String title) {
         root = column();
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(PAPER);
         setContentView(root);
         LinearLayout header = row();
-        header.setPadding(dp(16), dp(8), dp(8), dp(8));
-        TextView heading = label(title, 24);
+        header.setBackgroundColor(PANEL);
+        header.setPadding(dp(16), dp(10), dp(8), dp(10));
+        TextView heading = label(title.equals("Zoram") ? "ZORAM" : title, 20);
         heading.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         if (!"chat".equals(screen)) header.addView(button("Back", v -> showChat()));
@@ -155,6 +175,7 @@ public class MainActivity extends Activity {
         chatScroll = new ScrollView(this);
         chatScroll.setFillViewport(true);
         conversation = column();
+        conversation.setBackgroundColor(PAPER);
         conversation.setPadding(dp(16), dp(12), dp(16), dp(12));
         chatScroll.addView(conversation);
         root.addView(chatScroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -163,8 +184,16 @@ public class MainActivity extends Activity {
         root.addView(status);
         LinearLayout input = row();
         input.setPadding(dp(12), dp(4), dp(12), dp(12));
+        input.setBackgroundColor(PAPER);
         composer = new EditText(this);
         composer.setHint("Message Zoram");
+        composer.setTextColor(PANEL);
+        composer.setHintTextColor(Color.rgb(185, 185, 185));
+        composer.setPadding(dp(14), dp(10), dp(14), dp(10));
+        GradientDrawable composerBackground = new GradientDrawable();
+        composerBackground.setColor(INK);
+        composerBackground.setCornerRadius(0);
+        composer.setBackground(composerBackground);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         composer.setMinLines(1);
         composer.setMaxLines(4);
@@ -188,7 +217,9 @@ public class MainActivity extends Activity {
             composer.setText("");
             ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(), 0);
             send.setText("Stop");
-            status.setText("Thinking...");
+            thinkingFrame = 0;
+            handler.removeCallbacks(thinkingDots);
+            handler.post(thinkingDots);
             renderChat();
         }
     }
@@ -201,15 +232,19 @@ public class MainActivity extends Activity {
             conversation.addView(empty);
         }
         for (ChatMessage message : messages) {
-            TextView bubble = label(message.text.isEmpty() ? "..." : message.text, 16);
+            TextView bubble = label(message.text.isEmpty() ? "Zoram is thinking…" : message.text, 16);
             bubble.setTextIsSelectable(true);
-            bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
+            bubble.setPadding(dp(14), dp(11), dp(14), dp(11));
             GradientDrawable background = new GradientDrawable();
-            background.setColor(message.user ? PALE : Color.rgb(244, 246, 246));
-            background.setCornerRadius(dp(16));
+            background.setColor(message.user ? INK : PANEL);
+            background.setCornerRadius(0);
+            background.setStroke(dp(1), INK);
             bubble.setBackground(background);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-            params.setMargins(0, 0, 0, dp(10));
+            bubble.setTextColor(message.user ? PANEL : INK);
+            bubble.setMaxWidth(dp(280));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.setMargins(0, 0, 0, dp(12));
+            params.gravity = message.user ? Gravity.END : Gravity.START;
             conversation.addView(bubble, params);
         }
         chatScroll.post(() -> chatScroll.fullScroll(View.FOCUS_DOWN));
