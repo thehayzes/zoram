@@ -197,21 +197,13 @@ impl AtomApp {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top_bar").show(ui, |ui| {
-            egui::Frame::new()
-                .fill(theme::PANEL)
-                .inner_margin(egui::Margin::symmetric(18, 10))
-                .show(ui, |ui| {
-                    ui.set_min_height(52.0);
-                    ui.horizontal(|ui| {
-                ui.add(egui::Label::new(
-                    egui::RichText::new("ZORAM").strong().size(18.0).color(theme::INK),
-                ));
-                ui.add_space(12.0);
-                ui.weak("Personal AI");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.heading("Zoram");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = match self.view {
                         View::Chat => "Settings",
-                        View::Integrations => "Back to chat",
+                        View::Integrations => "← Back to chat",
                     };
                     if ui.button(label).clicked() {
                         self.view = if self.view == View::Chat { View::Integrations } else { View::Chat };
@@ -220,21 +212,20 @@ impl AtomApp {
                         self.confirm_delete = None;
                     }
                 });
-                    });
-                    if let Some(version) = self.update.clone() {
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if self.updating {
-                                ui.colored_label(theme::WARN, format!("Installing Zoram {version}…"));
-                            } else {
-                                ui.colored_label(theme::OK, format!("Zoram {version} is available."));
-                                if ui.button("Update now").clicked() {
-                                    self.agent.send(Command::InstallUpdate);
-                                }
-                            }
-                        });
+            });
+            if let Some(version) = self.update.clone() {
+                ui.horizontal(|ui| {
+                    if self.updating {
+                        ui.colored_label(theme::WARN, format!("Installing Zoram {version}… it will restart by itself."));
+                    } else {
+                        ui.colored_label(theme::OK, format!("Zoram {version} is available."));
+                        if ui.button("Update now").clicked() {
+                            self.agent.send(Command::InstallUpdate);
+                        }
                     }
                 });
+            }
+            ui.add_space(4.0);
         });
     }
 }
