@@ -146,6 +146,61 @@ pub async fn connect_and_log(host: &str, port: u16) -> Result<()> {
     }
 }
 
+pub async fn host_loop(
+    status: impl Fn(String, String) + Send + Sync + 'static,
+) -> Result<()> {
+    let status = std::sync::Arc::new(status);
+    let config = crate::voice_config::VoiceConfig::load().unwrap_or_default();
+    if config.satellites.is_empty() {
+        status("Voice".into(), "No satellites configured".into());
+        return Ok(());
+    }
+    for satellite in config.satellites {
+        let host = satellite.host.clone();
+        let port = satellite.port;
+        let name = satellite.name.clone();
+        let status = status.clone();
+        status(name.clone(), "Connecting".into());
+        tokio::spawn(async move {
+            let mut delay = std::time::Duration::from_secs(1);
+            loop {
+                status(name.clone(), "Connecting".into());
+                match TcpStream::connect((host.as_str(), port)).await {
+                    Ok(mut stream) => {
+                        if let Err(error) = stream.write_all(&hello_request("Zoram")).await {
+                            status(name.clone(), format!("Disconnected: {error:#}"));
+                        } else {
+                            status(name.clone(), "Connected".into());
+                            // SubscribeVoiceAssistantRequest: subscribe=true, flags=API audio (1).
+                            let subscribe = encode_frame(89, &[0x08, 0x01, 0x10, 0x01]);
+                            if let Err(error) = stream.write_all(&subscribe).await {
+                                status(name.clone(), format!("Subscription failed: {error:#}"));
+                                // Leave the connection and follow the reconnect backoff below.
+                            } else {
+                                loop {
+                                    match read_frame(&mut stream).await {
+                                        Ok((message_type, payload)) => {
+                                            tracing::info!(satellite = %name, message_type, payload_len = payload.len(), "ESPHome API message");
+                                        }
+                                        Err(error) => {
+                                            status(name.clone(), format!("Disconnected: {error:#}"));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => status(name.clone(), format!("Connection failed: {error:#}")),
+                }
+                tokio::time::sleep(delay).await;
+                delay = (delay * 2).min(std::time::Duration::from_secs(60));
+            }
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

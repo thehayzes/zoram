@@ -43,6 +43,7 @@ public class MainActivity extends Activity {
     private ScrollView chatScroll;
     private EditText composer;
     private TextView status;
+    private TextView voiceStatus;
     private Button send;
     private static boolean running;
     private String screen = "";
@@ -256,6 +257,11 @@ public class MainActivity extends Activity {
                 }
                 if ("integrations".equals(screen)) showIntegrations();
                 break;
+            case "voice_status":
+                if ("voice".equals(screen) && voiceStatus != null) {
+                    voiceStatus.setText(event.optString("name") + ": " + event.optString("status"));
+                }
+                break;
             case "restore":
                 showError(event.optString("text"));
                 if ("integrations".equals(screen)) showIntegrations();
@@ -313,6 +319,8 @@ public class MainActivity extends Activity {
             page("Voice satellites");
             LinearLayout form = scrollPage();
             form.addView(label("Configure an ESPHome Voice PE or compatible satellite.", 15));
+            voiceStatus = label("Voice host status", 14);
+            form.addView(voiceStatus);
             EditText host = field(form, "Satellite host", voice.optString("host"), false);
             EditText port = field(form, "Port", voice.optString("port", "6053"), false);
             EditText room = field(form, "Room", voice.optString("room"), false);

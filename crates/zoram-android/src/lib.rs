@@ -39,6 +39,8 @@ fn event(event: Event) -> Value {
             json!({"type":"signin_code", "id":id.to_string(), "attempt":attempt.to_string(), "code":code}),
         Event::IntegrationSignInFinished { result, .. } =>
             json!({"type":"signin_finished", "error":result.err()}),
+        Event::VoiceStatus { name, status } => json!({"type":"voice_status", "name":name, "status":status}),
+        Event::RegistryResults(results) => json!({"type":"registry_results", "results":results}),
         Event::UpdateAvailable(_) | Event::UpdateStatus(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart => json!({"type":"ignored"}),
     }
 }

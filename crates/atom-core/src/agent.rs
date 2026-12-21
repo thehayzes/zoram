@@ -213,6 +213,16 @@ impl Agent {
             }
             Command::SetIntegrations(list) => self.set_integrations(list).await,
             Command::SetConfig(config) => self.config = config,
+            Command::SearchRegistry(query) => {
+                let emitter = self.emitter.clone();
+                tokio::spawn(async move {
+                    match crate::catalog::search_registry(&reqwest::Client::new(), &query).await {
+                        Ok(results) => emitter.emit(Event::RegistryResults(results.into_iter()
+                            .map(|server| (server.name, server.description, server.remotes)).collect())),
+                        Err(error) => emitter.emit(Event::Error(format!("Registry search failed: {error:#}"))),
+                    }
+                });
+            }
             Command::SignInIntegration { id, attempt } => {
                 if let Some((_, task)) = self.sign_ins.remove(&id) {
                     task.abort();
@@ -317,6 +327,17 @@ async fn run(
         sign_in_done: sign_in_done_tx,
     };
     agent.reconnect();
+    {
+        let emitter = agent.emitter.clone();
+        let error_emitter = emitter.clone();
+        tokio::spawn(async move {
+            if let Err(error) = crate::voice::host_loop(move |name, status| {
+                emitter.emit(crate::Event::VoiceStatus { name, status });
+            }).await {
+                error_emitter.emit(crate::Event::VoiceStatus { name: "Voice".into(), status: format!("Host failed: {error:#}") });
+            }
+        });
+    }
     if !cfg!(target_os = "android") && std::env::var_os("ATOM_NO_UPDATE_CHECK").is_none() {
         tokio::spawn(check_for_updates(agent.client.clone(), agent.update.clone(), agent.emitter.clone()));
     }

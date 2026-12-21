@@ -39,8 +39,10 @@ pub struct AtomApp {
     config: Config,
     model_config: Option<Config>,
     catalog_query: String,
+    registry_results: Vec<(String, Option<String>, Vec<String>)>,
     voice_config: atom_core::voice_config::VoiceConfig,
     voice_editor: Option<VoiceEditor>,
+    voice_status: HashMap<String, String>,
     sign_in: Option<SignIn>,
     sign_in_error: Option<String>,
     busy: bool,
@@ -86,9 +88,11 @@ impl AtomApp {
             config,
             model_config: None,
             catalog_query: String::new(),
+            registry_results: Vec::new(),
             voice_config: atom_core::voice_config::VoiceConfig::load()
                 .unwrap_or_default(),
             voice_editor: None,
+            voice_status: HashMap::new(),
             sign_in: None,
             sign_in_error: None,
             busy: false,
@@ -180,6 +184,10 @@ impl AtomApp {
                         self.sign_in_error = result.err();
                     }
                 }
+                Event::VoiceStatus { name, status } => {
+                    self.voice_status.insert(name, status);
+                }
+                Event::RegistryResults(results) => self.registry_results = results,
             }
         }
     }

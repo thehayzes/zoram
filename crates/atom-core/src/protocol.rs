@@ -79,6 +79,7 @@ pub enum Command {
     InstallUpdate,
     /// Look for a new release now and report the result with [`Event::UpdateStatus`].
     CheckForUpdates,
+    SearchRegistry(String),
 }
 
 /// Updates from the agent to a front end.
@@ -112,4 +113,7 @@ pub enum Event {
     /// A one-time code the user must type at the sign-in page (device flow).
     IntegrationSignInCode { id: uuid::Uuid, attempt: uuid::Uuid, code: String },
     IntegrationSignInFinished { id: uuid::Uuid, attempt: uuid::Uuid, result: Result<(), String> },
+    /// A native voice satellite connection status.
+    VoiceStatus { name: String, status: String },
+    RegistryResults(Vec<(String, Option<String>, Vec<String>)>),
 }

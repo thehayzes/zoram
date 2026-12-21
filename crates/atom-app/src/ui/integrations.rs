@@ -148,6 +148,9 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
 
     for satellite in &app.voice_config.satellites {
         ui.label(format!("{} — {}:{} ({})", satellite.name, satellite.host, satellite.port, satellite.room));
+        if let Some(status) = app.voice_status.get(&satellite.name) {
+            ui.weak(format!("Status: {status}"));
+        }
     }
     if ui.button("Save voice settings").clicked() {
         match app.voice_config.save() {
@@ -203,7 +206,24 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         if let Some(error) = &app.sign_in_error {
             ui.colored_label(theme::ERROR, format!("Sign-in: {error}"));
         }
-        ui.add(egui::TextEdit::singleline(&mut app.catalog_query).hint_text("Search integrations"));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.catalog_query).hint_text("Search integrations"));
+            if ui.button("Search Registry").clicked() {
+                app.agent.send(atom_core::Command::SearchRegistry(app.catalog_query.clone()));
+            }
+        });
+        if !app.registry_results.is_empty() {
+            ui.heading("Official MCP Registry results");
+            for (name, description, remotes) in &app.registry_results {
+                ui.strong(name);
+                if let Some(description) = description {
+                    ui.label(description);
+                }
+                for remote in remotes {
+                    ui.hyperlink(remote);
+                }
+            }
+        }
         let query = app.catalog_query.trim().to_lowercase();
         let entries = catalog();
         for category in ["Google", "Microsoft", "ArtCraft", "Productivity", "Developer tools", "Documentation", "Finance", "Home", "Custom"] {
