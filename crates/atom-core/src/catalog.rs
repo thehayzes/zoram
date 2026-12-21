@@ -40,12 +40,13 @@ impl Catalog {
 pub struct RegistryServer {
     pub name: String,
     pub description: Option<String>,
+    pub remotes: Vec<String>,
 }
 
 pub async fn search_registry(client: &reqwest::Client, query: &str) -> Result<Vec<RegistryServer>> {
     let response = client
         .get("https://registry.modelcontextprotocol.io/v0.1/servers")
-        .query(&[("search", query), ("limit", "100")])
+        .query(&[("search", query), ("limit", "100"), ("version", "latest")])
         .send()
         .await
         .context("query MCP Registry")?
@@ -57,7 +58,9 @@ pub async fn search_registry(client: &reqwest::Client, query: &str) -> Result<Ve
         let server = entry.get("server").unwrap_or(&entry);
         let name = server.get("name").and_then(|value| value.as_str()).or_else(|| entry.get("name").and_then(|value| value.as_str()))?;
         let description = server.get("description").and_then(|value| value.as_str()).map(str::to_owned);
-        Some(RegistryServer { name: name.to_owned(), description })
+        let remotes = server.get("remotes").and_then(|value| value.as_array()).into_iter().flatten()
+            .filter_map(|remote| remote.get("url").and_then(|value| value.as_str()).map(str::to_owned)).collect();
+        Some(RegistryServer { name: name.to_owned(), description, remotes })
     }).collect())
 }
 

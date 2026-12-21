@@ -13,6 +13,7 @@ pub mod protocol;
 pub mod tools;
 pub mod update;
 pub mod voice;
+pub mod voice_config;
 
 pub use agent::{spawn, AgentHandle};
 pub use config::Config;
