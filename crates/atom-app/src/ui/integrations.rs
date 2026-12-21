@@ -101,6 +101,10 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.label("HTTP audio bind address");
     ui.text_edit_singleline(&mut app.voice_config.stt_model);
     ui.label("STT model directory");
+    ui.text_edit_singleline(&mut app.voice_config.stt_command);
+    ui.label("STT command (optional; receives WAV at %WAV%)");
+    ui.text_edit_singleline(&mut app.voice_config.tts_command);
+    ui.label("TTS command (optional; receives text at %TEXT%, writes WAV to %WAV%)");
     ui.text_edit_singleline(&mut app.voice_config.tts_voice);
     ui.label("TTS voice");
     ui.text_edit_singleline(&mut app.voice_config.ha_url);

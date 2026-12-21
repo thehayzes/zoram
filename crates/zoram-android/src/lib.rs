@@ -85,6 +85,8 @@ fn request(value: Value) -> Result<Value, String> {
                 "room": satellite.as_ref().map(|s| s.room.as_str()).unwrap_or(""),
                 "noise_psk": satellite.as_ref().and_then(|s| s.noise_psk.as_deref()).unwrap_or(""),
                 "stt_model": voice.stt_model,
+                "stt_command": voice.stt_command,
+                "tts_command": voice.tts_command,
                 "tts_voice": voice.tts_voice,
                 "ha_url": voice.ha_url,
                 "ha_token": voice.ha_token
@@ -107,6 +109,8 @@ fn request(value: Value) -> Result<Value, String> {
                 }];
             }
             voice.stt_model = voice_value.get("stt_model").and_then(Value::as_str).unwrap_or("").to_owned();
+            voice.stt_command = voice_value.get("stt_command").and_then(Value::as_str).unwrap_or("").to_owned();
+            voice.tts_command = voice_value.get("tts_command").and_then(Value::as_str).unwrap_or("").to_owned();
             voice.tts_voice = voice_value.get("tts_voice").and_then(Value::as_str).unwrap_or("").to_owned();
             voice.ha_url = voice_value.get("ha_url").and_then(Value::as_str).unwrap_or("").to_owned();
             voice.ha_token = voice_value.get("ha_token").and_then(Value::as_str).unwrap_or("").to_owned();

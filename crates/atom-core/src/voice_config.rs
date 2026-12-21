@@ -14,6 +14,10 @@ pub struct VoiceConfig {
     pub stt_model: String,
     #[serde(default = "default_tts")]
     pub tts_voice: String,
+    #[serde(default)]
+    pub stt_command: String,
+    #[serde(default)]
+    pub tts_command: String,
     #[serde(default = "default_http_bind")]
     pub http_bind: String,
     #[serde(default = "default_ack_phrases")]
@@ -50,6 +54,8 @@ impl Default for VoiceConfig {
             stt_engine: default_stt(),
             stt_model: default_stt_model(),
             tts_voice: default_tts(),
+            stt_command: String::new(),
+            tts_command: String::new(),
             http_bind: default_http_bind(),
             ack_phrases: default_ack_phrases(),
             ha_first: true,

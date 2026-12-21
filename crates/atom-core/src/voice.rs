@@ -107,6 +107,88 @@ pub fn hello_request(client_info: &str) -> Vec<u8> {
     encode_frame(HELLO_REQUEST, &payload)
 }
 
+pub fn split_command_line(command_line: &str) -> Result<Vec<String>> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for character in command_line.chars() {
+        if character == '"' {
+            quoted = !quoted;
+        } else if character.is_whitespace() && !quoted {
+            if !current.is_empty() {
+                parts.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(character);
+        }
+    }
+    if quoted {
+        bail!("unterminated quote in voice command");
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    if parts.is_empty() {
+        bail!("voice command is empty");
+    }
+    Ok(parts)
+}
+
+pub fn run_external_stt(command_line: &str, wav_path: &std::path::Path) -> Result<String> {
+    let mut parts = split_command_line(command_line)?;
+    let executable = parts.remove(0);
+    let wav = wav_path.to_string_lossy();
+    let mut has_wav = false;
+    for argument in &mut parts {
+        if argument.contains("%WAV%") {
+            *argument = argument.replace("%WAV%", &wav);
+            has_wav = true;
+        }
+    }
+    if !has_wav {
+        parts.push(wav.into_owned());
+    }
+    let output = std::process::Command::new(executable).args(parts).output()
+        .context("run external STT command")?;
+    if !output.status.success() {
+        bail!("external STT failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+pub fn run_external_tts(command_line: &str, text: &str, wav_path: &std::path::Path) -> Result<()> {
+    let mut parts = split_command_line(command_line)?;
+    let executable = parts.remove(0);
+    let wav = wav_path.to_string_lossy();
+    let mut has_text = false;
+    let mut has_wav = false;
+    for argument in &mut parts {
+        if argument.contains("%TEXT%") {
+            *argument = argument.replace("%TEXT%", text);
+            has_text = true;
+        }
+        if argument.contains("%WAV%") {
+            *argument = argument.replace("%WAV%", &wav);
+            has_wav = true;
+        }
+    }
+    if !has_text {
+        parts.push(text.to_owned());
+    }
+    if !has_wav {
+        parts.push(wav.into_owned());
+    }
+    let output = std::process::Command::new(executable).args(parts).output()
+        .context("run external TTS command")?;
+    if !output.status.success() {
+        bail!("external TTS failed: {}", String::from_utf8_lossy(&output.stderr));
+    }
+    if !wav_path.exists() {
+        bail!("external TTS did not write {}", wav_path.display());
+    }
+    Ok(())
+}
+
 pub async fn read_frame(stream: &mut TcpStream) -> Result<(u32, Vec<u8>)> {
     let prefix = stream.read_u8().await.context("read ESPHome prefix")?;
     if prefix != 0 {
@@ -179,6 +261,32 @@ pub async fn host_loop(
                             } else {
                                 loop {
                                     match read_frame(&mut stream).await {
+                                        Ok((90, payload)) if payload.first().copied() == Some(0x08) && payload.get(1).copied().unwrap_or(0) != 0 => {
+                                            let udp = tokio::net::UdpSocket::bind("0.0.0.0:0").await;
+                                            if let Ok(udp) = udp {
+                                                let port = udp.local_addr().map(|a| a.port()).unwrap_or(0);
+                                                if port != 0 {
+                                                    let mut response = Vec::new();
+                                                    response.push(0x08);
+                                                    encode_varint(port as u64, &mut response);
+                                                    if let Err(error) = stream.write_all(&encode_frame(91, &response)).await {
+                                                        status(name.clone(), format!("Voice response failed: {error:#}"));
+                                                        break;
+                                                    }
+                                                    let satellite_name = name.clone();
+                                                    tokio::spawn(async move {
+                                                        let mut packet = vec![0u8; 4096];
+                                                        loop {
+                                                            if udp.recv(&mut packet).await.is_err() {
+                                                                break;
+                                                            }
+                                                            tracing::debug!(satellite = %satellite_name, "ESPHome voice UDP packet");
+                                                        }
+                                                    });
+                                                    status(name.clone(), format!("Connected — voice UDP {port}"));
+                                                }
+                                            }
+                                        }
                                         Ok((message_type, payload)) => {
                                             tracing::info!(satellite = %name, message_type, payload_len = payload.len(), "ESPHome API message");
                                         }
@@ -217,5 +325,13 @@ mod tests {
         let frame = hello_request("Zoram");
         assert_eq!(&frame[..1], &[0]);
         assert_eq!(&frame[2..3], &[0x01]);
+    }
+
+    #[test]
+    fn splits_quoted_voice_commands() {
+        assert_eq!(
+            split_command_line(r#"C:\Tools\engine.exe --model "My Model" "%WAV%""#).unwrap(),
+            vec![r"C:\Tools\engine.exe", "--model", "My Model", "%WAV%"]
+        );
     }
 }

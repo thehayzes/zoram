@@ -326,6 +326,8 @@ public class MainActivity extends Activity {
             EditText room = field(form, "Room", voice.optString("room"), false);
             EditText psk = field(form, "Noise PSK (optional)", voice.optString("noise_psk"), true);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
+            EditText sttCommand = field(form, "STT command (optional)", voice.optString("stt_command"), false);
+            EditText ttsCommand = field(form, "TTS command (optional)", voice.optString("tts_command"), false);
             EditText tts = field(form, "TTS voice", voice.optString("tts_voice"), false);
             EditText haUrl = field(form, "Home Assistant URL", voice.optString("ha_url"), false);
             EditText haToken = field(form, "Home Assistant token", voice.optString("ha_token"), true);
@@ -333,6 +335,8 @@ public class MainActivity extends Activity {
                 JSONObject updated = object("host", host.getText().toString().trim(),
                         "port", port.getText().toString().trim(), "room", room.getText().toString().trim(),
                         "noise_psk", psk.getText().toString().trim(), "stt_model", stt.getText().toString().trim(),
+                        "stt_command", sttCommand.getText().toString().trim(),
+                        "tts_command", ttsCommand.getText().toString().trim(),
                         "tts_voice", tts.getText().toString().trim(), "ha_url", haUrl.getText().toString().trim(),
                         "ha_token", haToken.getText().toString());
                 if (invoke(object("action", "save_voice", "voice", updated))) showChat();

@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = []
 voice = ["dep:axum", "dep:hound", "dep:mdns-sd", "dep:prost", "dep:rubato", "dep:snow", "dep:sherpa-rs"]
-integrations = ["dep:keyring", "dep:open", "dep:oauth2"]
+integrations = ["dep:open", "dep:oauth2"]
 
 [dependencies]
 anyhow.workspace = true
@@ -35,15 +35,15 @@ prost = { version = "0.14", optional = true }
 rubato = { version = "0.16", optional = true }
 snow = { version = "0.10", optional = true }
 sherpa-rs = { version = "0.6.8", optional = true }
-keyring = { version = "3", optional = true }
 open = { version = "5", optional = true }
 oauth2 = { version = "5", optional = true }
 
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring = "3.6.3"
+enigo = "0.6.1"
+
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 xcap = "0.9.11"
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
-enigo = "0.6.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13"

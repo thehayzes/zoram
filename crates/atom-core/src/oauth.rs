@@ -6,6 +6,7 @@ use rmcp::transport::auth::{
     OAuthClientConfig, OAuthState, StoredCredentials,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, target_os = "android"))]
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -20,10 +21,38 @@ pub(crate) fn ensure_tls_provider() {
 }
 
 #[derive(Clone)]
+#[cfg(any(test, target_os = "android"))]
 struct FileStore {
     path: PathBuf,
     url: String,
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[cfg(not(target_os = "android"))]
+#[derive(Clone)]
+struct KeyringStore {
+    entry: Arc<keyring::Entry>,
+    url: String,
+    refresh_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+#[derive(Clone)]
+enum CredentialStoreImpl {
+    #[cfg(any(test, target_os = "android"))]
+    File(FileStore),
+    #[cfg(not(target_os = "android"))]
+    Keyring(KeyringStore),
+}
+
+impl CredentialStoreImpl {
+    fn url(&self) -> &str {
+        match self {
+            #[cfg(any(test, target_os = "android"))]
+            Self::File(store) => &store.url,
+            #[cfg(not(target_os = "android"))]
+            Self::Keyring(store) => &store.url,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -42,7 +71,9 @@ fn credential_path(id: Uuid) -> Result<PathBuf> {
     Ok(path.parent().context("invalid config directory")?.join("oauth").join(format!("{id}.json")))
 }
 
+#[cfg(any(test, target_os = "android"))]
 impl FileStore {
+    #[cfg(any(test, target_os = "android"))]
     fn new(id: Uuid, url: &str) -> Result<Self> {
         Ok(Self { path: credential_path(id)?, url: url.into(), refresh_lock: lock_for(id) })
     }
@@ -79,6 +110,7 @@ impl FileStore {
 }
 
 #[async_trait]
+#[cfg(any(test, target_os = "android"))]
 impl CredentialStore for FileStore {
     async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
         let data = match std::fs::read(&self.path) {
@@ -106,6 +138,100 @@ impl CredentialStore for FileStore {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+impl KeyringStore {
+    fn new(id: Uuid, url: &str) -> Result<Self> {
+        let entry = keyring::Entry::new("com.thehayzes.zoram", &id.to_string())
+            .map_err(|error| anyhow!("could not open OS credential store: {error}"))?;
+        Ok(Self { entry: Arc::new(entry), url: url.into(), refresh_lock: lock_for(id) })
+    }
+
+    fn saved(&self) -> std::result::Result<Option<Saved>, AuthError> {
+        match self.entry.get_password() {
+            Ok(password) => serde_json::from_str(&password)
+                .map(Some)
+                .map_err(|error| AuthError::CredentialStoreError(error.to_string())),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(AuthError::CredentialStoreError(error.to_string())),
+        }
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+#[async_trait]
+impl CredentialStore for KeyringStore {
+    async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
+        Ok(self.saved()?.filter(|saved| saved.url == self.url).map(|saved| saved.credentials))
+    }
+
+    async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
+        let password = serde_json::to_string(&Saved { url: self.url.clone(), credentials })
+            .map_err(|error| AuthError::CredentialStoreError(error.to_string()))?;
+        self.entry.set_password(&password).map_err(|error| AuthError::CredentialStoreError(error.to_string()))
+    }
+
+    async fn clear(&self) -> std::result::Result<(), AuthError> {
+        match self.entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(AuthError::CredentialStoreError(error.to_string())),
+        }
+    }
+
+    async fn acquire_refresh_guard(&self) -> std::result::Result<Option<rmcp::transport::auth::CredentialRefreshGuard>, AuthError> {
+        Ok(Some(rmcp::transport::auth::CredentialRefreshGuard::new(self.refresh_lock.clone().lock_owned().await)))
+    }
+}
+
+#[async_trait]
+impl CredentialStore for CredentialStoreImpl {
+    async fn load(&self) -> std::result::Result<Option<StoredCredentials>, AuthError> {
+        match self {
+            #[cfg(any(test, target_os = "android"))]
+            Self::File(store) => store.load().await,
+            #[cfg(not(target_os = "android"))]
+            Self::Keyring(store) => store.load().await,
+        }
+    }
+
+    async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
+        match self {
+            #[cfg(any(test, target_os = "android"))]
+            Self::File(store) => store.save(credentials).await,
+            #[cfg(not(target_os = "android"))]
+            Self::Keyring(store) => store.save(credentials).await,
+        }
+    }
+
+    async fn clear(&self) -> std::result::Result<(), AuthError> {
+        match self {
+            #[cfg(any(test, target_os = "android"))]
+            Self::File(store) => store.clear().await,
+            #[cfg(not(target_os = "android"))]
+            Self::Keyring(store) => store.clear().await,
+        }
+    }
+
+    async fn acquire_refresh_guard(&self) -> std::result::Result<Option<rmcp::transport::auth::CredentialRefreshGuard>, AuthError> {
+        match self {
+            #[cfg(any(test, target_os = "android"))]
+            Self::File(store) => store.acquire_refresh_guard().await,
+            #[cfg(not(target_os = "android"))]
+            Self::Keyring(store) => store.acquire_refresh_guard().await,
+        }
+    }
+}
+
+fn credential_store(id: Uuid, url: &str) -> Result<CredentialStoreImpl> {
+    #[cfg(not(target_os = "android"))]
+    {
+        Ok(CredentialStoreImpl::Keyring(KeyringStore::new(id, url)?))
+    }
+    #[cfg(target_os = "android")]
+    {
+        Ok(CredentialStoreImpl::File(FileStore::new(id, url)?))
+    }
+}
+
 fn remove_file(path: &std::path::Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
@@ -115,6 +241,15 @@ fn remove_file(path: &std::path::Path) -> Result<()> {
 }
 
 pub fn remove(id: Uuid) -> Result<()> {
+    #[cfg(not(target_os = "android"))]
+    {
+        let entry = keyring::Entry::new("com.thehayzes.zoram", &id.to_string())
+            .map_err(|error| anyhow!("could not open OS credential store: {error}"))?;
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(error) => return Err(anyhow!("could not delete OS credential: {error}")),
+        }
+    }
     remove_file(&credential_path(id)?)
 }
 
@@ -130,12 +265,12 @@ pub async fn client(id: Uuid, url: &str, client_secret: &str) -> Result<AuthClie
     ensure_tls_provider();
     validate_url(url)?;
     let manager = AuthorizationManager::new(url).await?;
-    let manager = restore_manager(FileStore::new(id, url)?, client_secret, manager).await?;
+    let manager = restore_manager(credential_store(id, url)?, client_secret, manager).await?;
     Ok(AuthClient::new(reqwest_mcp::Client::new(), manager))
 }
 
-async fn restore_manager(store: FileStore, client_secret: &str, mut manager: AuthorizationManager) -> Result<AuthorizationManager> {
-    let url = store.url.clone();
+async fn restore_manager(store: CredentialStoreImpl, client_secret: &str, mut manager: AuthorizationManager) -> Result<AuthorizationManager> {
+    let url = store.url().to_owned();
     let saved = store.load().await?;
     manager.set_credential_store(store);
     if !manager.initialize_from_store().await? {
@@ -160,11 +295,11 @@ pub async fn authorize(
     ensure_tls_provider();
     validate_url(url)?;
     let manager = AuthorizationManager::new(url).await?;
-    authorize_with_manager(FileStore::new(id, url)?, client_id, client_secret, scopes, callback_port, manager, show_url).await
+    authorize_with_manager(credential_store(id, url)?, client_id, client_secret, scopes, callback_port, manager, show_url).await
 }
 
 async fn authorize_with_manager(
-    store: FileStore,
+    store: CredentialStoreImpl,
     client_id: &str,
     client_secret: &str,
     scopes: &[String],
@@ -176,7 +311,7 @@ async fn authorize_with_manager(
         .context("could not start sign-in callback; check whether the callback port is already in use")?;
     let host = if callback_port.is_some() { "localhost" } else { "127.0.0.1" };
     let redirect = format!("http://{host}:{}/callback", listener.local_addr()?.port());
-    let google = reqwest::Url::parse(&store.url).ok().and_then(|u| u.host_str().map(str::to_owned))
+    let google = reqwest::Url::parse(store.url()).ok().and_then(|u| u.host_str().map(str::to_owned))
         .is_some_and(|host| matches!(host.as_str(), "drivemcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com"));
     manager.set_credential_store(store);
     let mut state = OAuthState::Unauthorized(manager);
@@ -338,7 +473,7 @@ mod tests {
             let (send, receive) = oneshot::channel();
             let login_store = store.clone();
             let task = tokio::spawn(async move {
-                authorize_with_manager(login_store, "", "", &[], None, manager, |url| { let _ = send.send(url); }).await
+                authorize_with_manager(CredentialStoreImpl::File(login_store), "", "", &[], None, manager, |url| { let _ = send.send(url); }).await
             });
             let auth_url = match tokio::time::timeout(std::time::Duration::from_secs(10), receive).await.unwrap() {
                 Ok(url) => url,
@@ -397,14 +532,14 @@ mod tests {
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
         let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
-        let occupied = authorize_with_manager(store.clone(), "pre-client", "test-secret", &[], Some(port), manager, |_| {}).await;
+        let occupied = authorize_with_manager(CredentialStoreImpl::File(store.clone()), "pre-client", "test-secret", &[], Some(port), manager, |_| {}).await;
         assert!(format!("{:#}", occupied.unwrap_err()).contains("callback port"));
         drop(reserved);
         let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
         let (send, receive) = oneshot::channel();
         let login_store = store.clone();
         let task = tokio::spawn(async move {
-            authorize_with_manager(login_store, "pre-client", "test-secret", &["specific-scope".into()], Some(port), manager, |url| { let _ = send.send(url); }).await
+            authorize_with_manager(CredentialStoreImpl::File(login_store), "pre-client", "test-secret", &["specific-scope".into()], Some(port), manager, |url| { let _ = send.send(url); }).await
         });
         let auth_url = receive.await.unwrap();
         let parsed = reqwest::Url::parse(&auth_url).unwrap();
@@ -419,7 +554,7 @@ mod tests {
         saved.token_received_at = Some(1);
         store.save(saved).await.unwrap();
         let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
-        let manager = restore_manager(store.clone(), "test-secret", manager).await.unwrap();
+        let manager = restore_manager(CredentialStoreImpl::File(store.clone()), "test-secret", manager).await.unwrap();
         use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
         use rmcp::transport::StreamableHttpClientTransport;
         use rmcp::ServiceExt;
