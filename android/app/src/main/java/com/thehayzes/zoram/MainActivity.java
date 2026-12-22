@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private final Map<String, String> voiceStatuses = new HashMap<>();
     private JSONArray registryResults = new JSONArray();
     private String registryQuery = "";
+    private String catalogQuery = "";
     private LinearLayout root, conversation;
     private ScrollView chatScroll;
     private EditText composer;
@@ -602,6 +603,47 @@ public class MainActivity extends Activity {
             list.addView(button("Add Home Assistant", v -> editIntegration(object("type", "home_assistant"))));
             list.addView(button("Add remote MCP", v -> editIntegration(object("type", "mcp_http"))));
             list.addView(button("Add MCP with OAuth", v -> editIntegration(object("type", "mcp_o_auth"))));
+            list.addView(label("Integration catalog", 18));
+            EditText catalogSearch = field(list, "Search integrations", catalogQuery, false);
+            list.addView(button("Filter catalog", v -> {
+                catalogQuery = catalogSearch.getText().toString().trim();
+                showIntegrations();
+            }));
+            JSONArray catalog = (JSONArray) call(object("action", "catalog"));
+            String filter = catalogQuery.toLowerCase(java.util.Locale.ROOT);
+            for (int i = 0; i < catalog.length(); i++) {
+                JSONObject entry = catalog.getJSONObject(i);
+                String name = entry.getString("display_name");
+                String category = entry.getString("category");
+                if (!name.toLowerCase(java.util.Locale.ROOT).contains(filter)
+                        && !category.toLowerCase(java.util.Locale.ROOT).contains(filter)) continue;
+                list.addView(label(name + " · " + category, 16));
+                String id = entry.getString("id");
+                if ("home-assistant".equals(id)) {
+                    list.addView(button("Set up", v -> editIntegration(object("type", "home_assistant"))));
+                    continue;
+                }
+                if (!"remote".equals(entry.optString("transport")) || entry.isNull("url")) {
+                    list.addView(label("Not available in Zoram on Android", 14));
+                    continue;
+                }
+                String url = entry.getString("url");
+                boolean exists = false;
+                for (int j = 0; j < integrations.length(); j++) {
+                    JSONObject existing = integrations.getJSONObject(j);
+                    if (url.equals(existing.optString("url"))) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (exists) {
+                    list.addView(label("Added", 14));
+                } else {
+                    Button integrate = button("Integrate", v -> connectRemote(name, url, false, "github".equals(id)));
+                    integrate.setEnabled(signInAttempt == null && pendingAuthDiscovery == null);
+                    list.addView(integrate);
+                }
+            }
             EditText query = field(list, "Search official MCP Registry", registryQuery, false);
             list.addView(button("Search Registry", v -> {
                 registryQuery = query.getText().toString().trim();
@@ -726,11 +768,18 @@ public class MainActivity extends Activity {
         dialog.show();
     }
     private void connectRegistry(String name, String url, boolean oauth) {
+        connectRemote(name, url, oauth, false);
+    }
+    private void connectRemote(String name, String url, boolean oauth, boolean github) {
+        if (signInAttempt != null || pendingAuthDiscovery != null) {
+            showError("Finish the current integration setup first.");
+            return;
+        }
         String id = UUID.randomUUID().toString();
         JSONObject integration = object("id", id, "name", name, "url", url,
                 "type", oauth ? "mcp_o_auth" : "mcp_http", "enabled", true);
         if (invoke(object("action", "save_integration", "integration", integration))) {
-            if (oauth) startSignIn(id);
+            if (oauth || github) startSignIn(id);
             else pendingAuthDiscovery = id;
             showIntegrations();
         }

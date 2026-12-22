@@ -1,12 +1,12 @@
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Catalog {
     pub servers: Vec<CatalogServer>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CatalogServer {
     pub id: String,
     pub display_name: String,
@@ -141,6 +141,17 @@ needs_user_input = true
         assert_eq!(server.icon.as_deref(), Some("example"));
         assert_eq!(server.scopes, ["read"]);
         assert!(server.needs_user_input);
+    }
+
+    #[test]
+    fn bundled_catalog_exposes_remote_setup_metadata_to_frontends() {
+        let catalog = Catalog::bundled().unwrap();
+        let linear = catalog.servers.iter().find(|server| server.id == "linear").unwrap();
+        let json = serde_json::to_value(linear).unwrap();
+        assert_eq!(json["url"], "https://mcp.linear.app/mcp");
+        assert_eq!(json["transport"], "remote");
+        assert_eq!(json["auth"], "oauth");
+        assert!(serde_json::to_value(catalog.servers.iter().find(|server| server.id == "gitlab").unwrap()).unwrap()["url"].is_null());
     }
 
     #[test]

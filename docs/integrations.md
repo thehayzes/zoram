@@ -21,6 +21,19 @@ adds a bundled curated catalog and official MCP Registry search.
   creation link is not available for arbitrary Registry servers. If this build
   has no registered GitHub OAuth client, desktop GitHub setup offers a personal
   access token instead.
+- Android also displays the bundled catalog and starts setup for supported remote
+  entries. Local stdio entries and catalog entries without configured endpoints
+  are marked unavailable on Android. Linear, Atlassian, Figma, Sentry, Context7
+  and Microsoft Learn endpoints were checked against their respective providers'
+  documentation; OAuth still depends on each provider's client registration
+  support and account access. See the official
+  [Linear](https://linear.app/docs/mcp),
+  [Atlassian](https://developer.atlassian.com/cloud/rovo-mcp/guides/getting-started/),
+  [Figma](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/),
+  [Sentry](https://mcp.sentry.dev/),
+  [Context7](https://github.com/upstash/context7/issues/3385), and
+  [Microsoft Learn](https://learn.microsoft.com/en-us/training/support/mcp-developer-reference)
+  references.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
 - Android tracks each browser sign-in attempt, offers cancellation, and ignores

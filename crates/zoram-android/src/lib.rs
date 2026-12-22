@@ -165,6 +165,10 @@ fn request(value: Value) -> Result<Value, String> {
     let app = slot.as_mut().ok_or("Agent is not started")?;
     match action {
         "settings" => Ok(serde_json::to_value(Config::load().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?),
+        "catalog" => serde_json::to_value(
+            atom_core::catalog::Catalog::bundled()
+                .map_err(|error| format!("Could not load integration catalog: {error:#}"))?.servers,
+        ).map_err(|error| error.to_string()),
         "save_settings" => {
             let config: Config = serde_json::from_value(value["config"].clone()).map_err(|e| e.to_string())?;
             if config.base_url.trim().is_empty() || config.model.trim().is_empty() {

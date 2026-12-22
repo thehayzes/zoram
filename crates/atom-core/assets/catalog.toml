@@ -23,6 +23,7 @@ display_name = "Linear"
 category = "Productivity"
 transport = "remote"
 auth = "oauth"
+url = "https://mcp.linear.app/mcp"
 icon = "linear"
 
 [[servers]]
@@ -66,8 +67,45 @@ id = "context7"
 display_name = "Context7"
 category = "Documentation"
 transport = "remote"
-auth = "none"
+auth = "oauth"
+url = "https://mcp.context7.com/mcp/oauth"
 icon = "context7"
+
+[[servers]]
+id = "atlassian"
+display_name = "Atlassian"
+category = "Productivity"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.atlassian.com/v2/mcp"
+icon = "atlassian"
+
+[[servers]]
+id = "figma"
+display_name = "Figma"
+category = "Design"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.figma.com/mcp"
+icon = "figma"
+
+[[servers]]
+id = "sentry"
+display_name = "Sentry"
+category = "Developer tools"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.sentry.dev/mcp"
+icon = "sentry"
+
+[[servers]]
+id = "microsoft-learn"
+display_name = "Microsoft Learn"
+category = "Documentation"
+transport = "remote"
+auth = "none"
+url = "https://learn.microsoft.com/api/mcp"
+icon = "microsoft"
 
 [[servers]]
 id = "playwright"
