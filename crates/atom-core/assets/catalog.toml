@@ -112,6 +112,56 @@ url = "https://learn.microsoft.com/api/mcp"
 icon = "microsoft"
 
 [[servers]]
+id = "google-gmail"
+display_name = "Gmail"
+category = "Google Workspace"
+transport = "remote"
+auth = "oauth"
+url = "https://gmailmcp.googleapis.com/mcp/v1"
+unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
+icon = "google"
+
+[[servers]]
+id = "google-drive"
+display_name = "Google Drive"
+category = "Google Workspace"
+transport = "remote"
+auth = "oauth"
+url = "https://drivemcp.googleapis.com/mcp/v1"
+unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
+icon = "google"
+
+[[servers]]
+id = "google-calendar"
+display_name = "Google Calendar"
+category = "Google Workspace"
+transport = "remote"
+auth = "oauth"
+url = "https://calendarmcp.googleapis.com/mcp/v1"
+unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
+icon = "google"
+
+[[servers]]
+id = "google-docs"
+display_name = "Google Docs"
+category = "Google Workspace"
+transport = "remote"
+auth = "oauth"
+url = "https://docsmcp.googleapis.com/mcp/v1"
+unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
+icon = "google"
+
+[[servers]]
+id = "google-sheets"
+display_name = "Google Sheets"
+category = "Google Workspace"
+transport = "remote"
+auth = "oauth"
+url = "https://sheetsmcp.googleapis.com/mcp/v1"
+unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
+icon = "google"
+
+[[servers]]
 id = "cloudflare"
 display_name = "Cloudflare"
 category = "Cloud and hosting"

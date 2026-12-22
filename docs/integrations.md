@@ -46,6 +46,14 @@ adds a bundled curated catalog and official MCP Registry search.
   [Slack](https://docs.slack.dev/ai/slack-mcp-server/) and
   [Vercel](https://vercel.com/docs/agent-resources/vercel-mcp) are marked
   unavailable because their client-registration requirements are not yet met.
+- Google Workspace publishes official MCP servers for Gmail, Drive, Calendar,
+  Docs and Sheets. Android catalog sign-in for these is not yet implemented:
+  Google requires a registered OAuth client and API configuration, and does not
+  provide dynamic client registration. See Google's
+  [configuration guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
+  Microsoft 365's Work IQ integration is desktop-only and requires additional
+  setup; the Microsoft IT Admins MCP server is not a substitute for user-facing
+  Microsoft 365 apps. These gaps remain unresolved.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
 - Android tracks each browser sign-in attempt, offers cancellation, and ignores
