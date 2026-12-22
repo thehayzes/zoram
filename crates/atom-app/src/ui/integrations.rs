@@ -181,6 +181,16 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.add(egui::TextEdit::singleline(&mut app.voice_config.ha_token).password(true));
     ui.label("Home Assistant token");
     ui.checkbox(&mut app.voice_config.ha_first, "Route matched intents through Home Assistant first");
+    ui.label("Acknowledgement phrases (one per line; leave empty to disable)");
+    let mut phrases = app.voice_config.ack_phrases.join("\n");
+    if ui.text_edit_multiline(&mut phrases).changed() {
+        app.voice_config.ack_phrases = if phrases.is_empty() {
+            Vec::new()
+        } else {
+            phrases.split('\n').map(str::to_owned).collect()
+        };
+    }
+    ui.weak("Used for matching replies and successful actions without a spoken response.");
 
     if app.voice_editor.is_none() {
         if ui.button("Add satellite").clicked() {

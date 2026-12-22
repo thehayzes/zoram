@@ -81,8 +81,9 @@ None of these tests verifies real hardware.
 At startup the ONNX host pre-renders the configured acknowledgement phrases
 and reuses their audio for identical spoken replies. When Home Assistant reports
 a successful action with no speech and an empty failure list, the first phrase
-is used as its acknowledgement. Separate acknowledgements for spoken replies
-and early-ack mode are not yet implemented.
+is used as its acknowledgement. Edit the phrase list in desktop or Android voice
+settings; an empty list disables it. Separate acknowledgements for spoken
+replies and early-ack mode are not yet implemented.
 In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS

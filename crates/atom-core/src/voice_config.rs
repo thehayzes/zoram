@@ -4,6 +4,18 @@ use std::{collections::BTreeMap, path::Path, sync::Mutex};
 use uuid::Uuid;
 
 static VOICE_STORE_LOCK: Mutex<()> = Mutex::new(());
+const MAX_ACK_PHRASES: usize = 16;
+const MAX_ACK_TEXT_BYTES: usize = 256;
+
+pub fn validate_ack_phrases(phrases: &[String]) -> Result<()> {
+    if phrases.len() > MAX_ACK_PHRASES {
+        bail!("too many acknowledgement phrases (maximum {MAX_ACK_PHRASES})");
+    }
+    if phrases.iter().any(|phrase| phrase.trim().is_empty() || phrase.trim().len() > MAX_ACK_TEXT_BYTES) {
+        bail!("acknowledgement phrases must be nonempty and at most {MAX_ACK_TEXT_BYTES} bytes");
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceConfig {
@@ -114,6 +126,7 @@ impl VoiceConfig {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        validate_ack_phrases(&self.ack_phrases)?;
         self.save_to(&Self::path()?)
     }
 
@@ -320,6 +333,15 @@ fn apply_models_with_store(
 mod tests {
     use super::*;
     use std::{collections::HashMap, sync::atomic::{AtomicBool, Ordering}};
+
+    #[test]
+    fn validates_acknowledgement_settings() {
+        assert!(validate_ack_phrases(&[]).is_ok());
+        assert!(validate_ack_phrases(&["Okay".into()]).is_ok());
+        assert!(validate_ack_phrases(&[" ".into()]).is_err());
+        assert!(validate_ack_phrases(&["x".repeat(257)]).is_err());
+        assert!(validate_ack_phrases(&vec!["Okay".into(); 17]).is_err());
+    }
 
     #[derive(Default)]
     struct MemoryStore {

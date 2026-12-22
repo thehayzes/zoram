@@ -7,8 +7,6 @@ use super::{wav_bytes, CaptureResult, Router, Stt, Tts, UtteranceCapture, Vad};
 const MAX_TRANSCRIPT_BYTES: usize = 8192;
 const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const AUDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-const MAX_ACK_PHRASES: usize = 16;
-const MAX_ACK_TEXT_BYTES: usize = 256;
 const MAX_ACK_AUDIO_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -19,16 +17,11 @@ pub struct CachedTts<T> {
 
 impl<T: Tts> CachedTts<T> {
     pub async fn prepare(mut inner: T, phrases: &[String]) -> Result<Self> {
-        if phrases.len() > MAX_ACK_PHRASES {
-            bail!("too many acknowledgement phrases (maximum {MAX_ACK_PHRASES})");
-        }
+        crate::voice_config::validate_ack_phrases(phrases)?;
         let mut prepared = HashMap::new();
         let mut total = 0usize;
         for phrase in phrases {
             let phrase = phrase.trim();
-            if phrase.is_empty() || phrase.len() > MAX_ACK_TEXT_BYTES {
-                bail!("acknowledgement phrases must be nonempty and at most {MAX_ACK_TEXT_BYTES} bytes");
-            }
             if prepared.contains_key(phrase) {
                 continue;
             }
@@ -153,7 +146,7 @@ mod tests {
     async fn rejects_invalid_acknowledgement_settings() {
         let calls = Arc::new(AtomicUsize::new(0));
         assert!(CachedTts::prepare(CountingTts(calls.clone()), &[" ".into()]).await.is_err());
-        assert!(CachedTts::prepare(CountingTts(calls), &vec!["Done".into(); MAX_ACK_PHRASES + 1]).await.is_err());
+        assert!(CachedTts::prepare(CountingTts(calls), &vec!["Done".into(); 17]).await.is_err());
     }
 
     #[async_trait::async_trait]

@@ -501,6 +501,18 @@ public class MainActivity extends Activity {
             haFirst.setText("Route matched intents through Home Assistant first");
             haFirst.setChecked(voice.optBoolean("ha_first", true));
             form.addView(haFirst);
+            JSONArray existingPhrases = voice.optJSONArray("ack_phrases");
+            StringBuilder phraseText = new StringBuilder();
+            if (existingPhrases != null) {
+                for (int i = 0; i < existingPhrases.length(); i++) {
+                    if (i > 0) phraseText.append('\n');
+                    phraseText.append(existingPhrases.getString(i));
+                }
+            }
+            EditText phrases = field(form, "Acknowledgement phrases (one per line; leave empty to disable)",
+                    phraseText.toString(), false);
+            phrases.setSingleLine(false);
+            form.addView(label("Used for matching replies and successful actions without a spoken response.", 13));
             voiceSave = button("Save voice settings", v -> {
                 JSONArray updatedSatellites = new JSONArray();
                 for (VoiceSatelliteInputs satellite : satellites) {
@@ -511,13 +523,18 @@ public class MainActivity extends Activity {
                             "room", satellite.room.getText().toString().trim(),
                             "noise_psk", satellite.key.getText().toString().trim()));
                 }
+                JSONArray updatedPhrases = new JSONArray();
+                String rawPhrases = phrases.getText().toString();
+                if (!rawPhrases.isEmpty()) {
+                    for (String phrase : rawPhrases.split("\\n", -1)) updatedPhrases.put(phrase.trim());
+                }
                 JSONObject updated = object("satellites", updatedSatellites,
                         "http_bind", httpBind.getText().toString().trim(),
                         "onnx_runtime", onnxRuntime.getText().toString().trim(),
                         "vad_model", vad.getText().toString().trim(),
                         "ha_first", haFirst.isChecked(), "stt_model", stt.getText().toString().trim(),
                         "tts_voice", tts.getText().toString().trim(), "ha_url", haUrl.getText().toString().trim(),
-                        "ha_token", haToken.getText().toString());
+                        "ha_token", haToken.getText().toString(), "ack_phrases", updatedPhrases);
                 if (invoke(object("action", "save_voice", "voice", updated))) {
                     voiceStatuses.clear();
                     showChat();
