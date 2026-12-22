@@ -60,10 +60,11 @@ The current Sherpa bindings can terminate the process or return unchecked null
 pointers when loading invalid models. File-existence checks do not make
 arbitrary models safe, so production model loading remains disabled.
 
-The experimental `voice-onnx` feature provides CPU Silero VAD, Parakeet STT
-and English Piper TTS using ONNX Runtime. When enabled in the core build, the
-agent starts the host using configured runtime and model paths. Runtime and
-model files are not packaged in default application releases. The ignored
+The `voice-onnx` feature provides CPU Silero VAD, Parakeet STT and English
+Piper TTS using ONNX Runtime. When enabled in the core build, the agent starts
+the host using configured runtime and model paths. The current release workflow
+enables it and bundles the runtime on Windows, Linux, and Android; existing
+releases do not. Models are downloaded separately. The ignored
 `voice_onnx::tests::real_models_recognize_and_synthesize_speech` test requires
 `ZORAM_ONNX_RUNTIME` to name an ONNX Runtime 1.24 or newer library and
 `ZORAM_VOICE_TEST_DIR` to contain `silero_vad_v4.onnx`, a `parakeet` model
@@ -84,17 +85,17 @@ size and SHA-256, and selects the models only after all files pass verification.
 The download can be cancelled; verified files are reused when retried. The
 ONNX Runtime library must still be provided separately unless included by the
 build. The button is disabled in builds without `voice-onnx`.
-Android's opt-in native build (`ZORAM_VOICE_ONNX=1`) packages the official
-ONNX Runtime library for arm64 and x86_64, and uses it when no runtime path is
-specified. Default release builds do not yet enable this option.
-For experimental desktop packages, first build `atom-app` with
+Android's native build (`ZORAM_VOICE_ONNX=1`) packages the official ONNX
+Runtime library for arm64 and x86_64, and uses it when no runtime path is
+specified. The release workflow enables this option.
+For local desktop packages, first build `atom-app` with
 `--features atom-core/voice-onnx`. Windows can then run
 `packaging\windows\voice-runtime.ps1` and compile the installer with
 `/DVoiceRuntime=1`. Linux can run `bash packaging/linux/voice-runtime.sh`
 and package with `cargo deb -p atom-app --variant voice --no-build`. These scripts
 verify the official runtime archive before extracting it. The runtime defaults
-to the bundled location when its setting is blank. These packaging options
-are not enabled in the release workflow.
+to the bundled location when its setting is blank. The release workflow uses
+these packaging options on Windows and Linux.
 The experimental macOS packaging script also builds the Intel runtime from the
 pinned ONNX Runtime source and combines it with the verified official Apple
 Silicon library. Run the manually triggered **Experimental macOS voice
