@@ -39,7 +39,7 @@ pub fn is_github_mcp(url: &str) -> bool {
 
 pub fn is_google_mcp(url: &str) -> bool {
     reqwest::Url::parse(url.trim()).ok().and_then(|u| u.host_str().map(|h| {
-        matches!(h, "drivemcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com")
+        matches!(h, "drivemcp.googleapis.com" | "docsmcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com")
     })).unwrap_or(false)
 }
 
@@ -213,6 +213,12 @@ pub async fn github(client_id: &str, show_code: impl FnOnce(String, String)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recognizes_google_docs_without_accepting_lookalike_hosts() {
+        assert!(is_google_mcp("https://docsmcp.googleapis.com/mcp/v1self"));
+        assert!(!is_google_mcp("https://docsmcp.googleapis.com.example.com/mcp/v1self"));
+    }
 
     #[test]
     fn normalizes_home_assistant_addresses() {

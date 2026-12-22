@@ -51,6 +51,9 @@ adds a bundled curated catalog and official MCP Registry search.
   Google requires a registered OAuth client and API configuration, and does not
   provide dynamic client registration. See Google's
   [configuration guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
+  The desktop Google Docs entry uses Google's limited `/mcp/v1self` endpoint
+  because Zoram does not yet support form elicitation. The other desktop
+  Google entries may also require elicitation for some operations.
   Microsoft 365's Work IQ integration is desktop-only and requires additional
   setup; the Microsoft IT Admins MCP server is not a substitute for user-facing
   Microsoft 365 apps. These gaps remain unresolved.
