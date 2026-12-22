@@ -49,6 +49,7 @@ pub struct AtomApp {
     busy: bool,
     error: Option<String>,
     integrations: Vec<Integration>,
+    integration_load_error: Option<String>,
     statuses: HashMap<Uuid, State>,
     editor: Option<integrations::Editor>,
     confirm_delete: Option<Uuid>,
@@ -71,7 +72,12 @@ pub struct VoiceEditor {
 }
 
 impl AtomApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, config: Config, integrations: Vec<Integration>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        config: Config,
+        integrations: Vec<Integration>,
+        integration_load_error: Option<String>,
+    ) -> Self {
         theme::apply(&cc.egui_ctx);
 
         let ctx = cc.egui_ctx.clone();
@@ -102,8 +108,9 @@ impl AtomApp {
             sign_in: None,
             sign_in_error: None,
             busy: false,
-            error: None,
+            error: integration_load_error.clone(),
             integrations,
+            integration_load_error,
             statuses: HashMap::new(),
             editor: None,
             confirm_delete: None,
@@ -213,6 +220,10 @@ impl AtomApp {
 
     /// Saves and reconnects after any change to the integration list.
     fn apply_integrations(&mut self) {
+        if self.integration_load_error.is_some() {
+            self.error = Some("Integrations could not be loaded. Resolve the credential-store error and restart Zoram before changing them.".into());
+            return;
+        }
         self.agent.send(Command::SetIntegrations(self.integrations.clone()));
     }
 

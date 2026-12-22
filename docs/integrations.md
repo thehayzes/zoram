@@ -37,6 +37,15 @@ Manager, macOS Keychain, and Linux Secret Service/keyutils support. The existing
 desktop load and removed only after a successful save. Android retains its private
 file store because no OS keyring backend is available there.
 
+On desktop, integration connection settings (including Home Assistant and MCP
+tokens, private URLs, OAuth client secrets, and local server arguments and
+environment) are also stored in the OS credential store. Existing plaintext
+integration settings are migrated only after the credential store accepts them.
+If credentials cannot be loaded, the desktop app shows the error and prevents
+editing integrations until it is restarted after the store is repaired. Android
+integration settings and OAuth tokens are still stored in app-private files;
+they have not yet been moved to Android Keystore.
+
 ## MCP authorization requirements
 
 The MCP 2025-11-25 authorization specification makes protected-resource metadata

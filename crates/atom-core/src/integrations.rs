@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(not(target_os = "android"))]
+mod secure;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Integration {
     pub id: Uuid,
@@ -167,6 +170,10 @@ pub fn load() -> Result<Vec<Integration>> {
     let Some(path) = path().filter(|p| p.exists()) else {
         return Ok(Vec::new());
     };
+    #[cfg(not(target_os = "android"))]
+    return secure::load(&path);
+    #[cfg(target_os = "android")]
+    {
     let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_str(&text).map_err(|error| {
         // Keep the unreadable file so saving a new list does not destroy it.
@@ -174,14 +181,18 @@ pub fn load() -> Result<Vec<Integration>> {
         let _ = std::fs::rename(&path, &backup);
         anyhow::anyhow!("{} is invalid ({error}); it was moved to {}", path.display(), backup.display())
     })
+    }
 }
 
 pub fn save(integrations: &[Integration]) -> Result<()> {
     let path = path().context("no config directory available")?;
+    #[cfg(not(target_os = "android"))]
+    return secure::save(&path, integrations);
+    #[cfg(target_os = "android")]
     save_at(&path, integrations)
 }
 
-fn save_at(path: &std::path::Path, integrations: &[Integration]) -> Result<()> {
+fn save_at<T: Serialize>(path: &std::path::Path, integrations: &[T]) -> Result<()> {
     let dir = path.parent().context("invalid integrations path")?;
     std::fs::create_dir_all(dir)?;
     let json = serde_json::to_vec_pretty(integrations)?;

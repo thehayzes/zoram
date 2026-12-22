@@ -15,12 +15,12 @@ fn main() -> eframe::Result {
         eprintln!("atom: {error:#}; using default settings");
         Config::default()
     });
-    let integrations = atom_core::integrations::load().unwrap_or_else(|error| {
-        eprintln!("atom: {error:#}");
-        Vec::new()
-    });
+    let (integrations, integration_load_error) = match atom_core::integrations::load() {
+        Ok(integrations) => (integrations, None),
+        Err(error) => (Vec::new(), Some(format!("Could not load integrations: {error:#}"))),
+    };
     // Zoram normally starts hidden in the tray; `--show` opens the window immediately.
-    let show = std::env::args().any(|arg| arg == "--show");
+    let show = integration_load_error.is_some() || std::env::args().any(|arg| arg == "--show");
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("Zoram")
@@ -32,6 +32,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Zoram",
         eframe::NativeOptions { viewport, ..Default::default() },
-        Box::new(move |cc| Ok(Box::new(ui::AtomApp::new(cc, config, integrations)))),
+        Box::new(move |cc| Ok(Box::new(ui::AtomApp::new(cc, config, integrations, integration_load_error)))),
     )
 }

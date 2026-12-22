@@ -254,11 +254,16 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             }
         }
         ui.separator();
-        controls(ui, app);
+        ui.add_enabled_ui(app.integration_load_error.is_none(), |ui| controls(ui, app));
         ui.separator();
         voice_settings(ui, app);
         ui.separator();
         ui.heading("Integration store");
+        if let Some(error) = &app.integration_load_error {
+            ui.colored_label(theme::ERROR, error);
+            ui.label("Resolve the error and restart Zoram before changing integrations.");
+            return;
+        }
         ui.label("Choose a service to connect.");
         ui.weak("MCP tools can read or change your data. Approval relies on server-provided annotations; connect only to servers you trust.");
         if let Some(error) = &app.sign_in_error {
