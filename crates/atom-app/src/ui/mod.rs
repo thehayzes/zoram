@@ -24,6 +24,12 @@ struct SignIn {
     code: Option<String>,
 }
 
+struct ApiKeyPrompt {
+    id: Uuid,
+    key: String,
+    error: Option<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Chat,
@@ -47,6 +53,7 @@ pub struct AtomApp {
     sign_in: Option<SignIn>,
     pending_auth_discovery: Option<Uuid>,
     sign_in_error: Option<String>,
+    api_key_prompt: Option<ApiKeyPrompt>,
     busy: bool,
     error: Option<String>,
     integrations: Vec<Integration>,
@@ -109,6 +116,7 @@ impl AtomApp {
             sign_in: None,
             pending_auth_discovery: None,
             sign_in_error: None,
+            api_key_prompt: None,
             busy: false,
             error: integration_load_error.clone(),
             integrations,

@@ -54,6 +54,8 @@ public class MainActivity extends Activity {
     private static String approvalRequestId;
     private static String approvalPrompt;
     private static String pendingAuthDiscovery;
+    private static String signInId;
+    private static String signInAttempt;
     private static boolean running;
     private static boolean thinking;
     private int thinkingFrame;
@@ -316,7 +318,7 @@ public class MainActivity extends Activity {
                     statuses.put(id, state);
                     if (id.equals(pendingAuthDiscovery) && !"Connecting".equals(state)) {
                         pendingAuthDiscovery = null;
-                        if ("Needs reconnect".equals(state)) invoke(object("action", "signin", "id", id));
+                        if ("Needs reconnect".equals(state)) startSignIn(id);
                     }
                 }
                 if ("integrations".equals(screen)) showIntegrations();
@@ -342,11 +344,24 @@ public class MainActivity extends Activity {
                 if ("integrations".equals(screen)) showIntegrations();
                 break;
             case "signin_url":
-                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(event.getString("url")))); }
-                catch (Exception e) { showError("Could not open browser: " + e.getMessage()); }
+                if (matchesSignIn(event)) {
+                    try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(event.getString("url")))); }
+                    catch (Exception e) { showError("Could not open browser: " + e.getMessage()); }
+                }
+                break;
+            case "signin_code":
+                if (matchesSignIn(event)) {
+                    new AlertDialog.Builder(this).setTitle("Sign-in code").setMessage(event.getString("code"))
+                            .setPositiveButton("OK", null).show();
+                }
                 break;
             case "signin_finished":
-                if (!event.isNull("error")) showError(event.optString("error"));
+                if (matchesSignIn(event)) {
+                    signInId = null;
+                    signInAttempt = null;
+                    if (!event.isNull("error")) showError(event.optString("error"));
+                    if ("integrations".equals(screen)) showIntegrations();
+                }
                 break;
         }
     }
@@ -486,13 +501,25 @@ public class MainActivity extends Activity {
                 buttons.addView(button("Edit", v -> editIntegration(item)), new LinearLayout.LayoutParams(0, -2, 1));
                 if ("mcp_o_auth".equals(item.optString("type"))
                         || ("mcp_http".equals(item.optString("type")) && "Needs reconnect".equals(statuses.get(id)))) {
-                    buttons.addView(button("Sign in", v -> invoke(object("action", "signin", "id", id))), new LinearLayout.LayoutParams(0, -2, 1));
+                    Button signIn = id.equals(signInId)
+                            ? button("Cancel", v -> cancelSignIn())
+                            : button("Sign in", v -> startSignIn(id));
+                    signIn.setEnabled(signInAttempt == null || id.equals(signInId));
+                    buttons.addView(signIn, new LinearLayout.LayoutParams(0, -2, 1));
                 }
                 buttons.addView(button("Delete", v -> new AlertDialog.Builder(this).setMessage("Delete this integration?")
                         .setNegativeButton("Cancel", null).setPositiveButton("Delete", (d, w) -> {
                             if (invoke(object("action", "delete_integration", "id", id))) showIntegrations();
                         }).show()), new LinearLayout.LayoutParams(0, -2, 1));
                 list.addView(buttons);
+                String state = statuses.getOrDefault(id, "");
+                Uri remote = Uri.parse(item.optString("url"));
+                if (signInAttempt == null && item.optBoolean("enabled", true) && "mcp_http".equals(item.optString("type"))
+                        && !item.optBoolean("private_url") && "https".equalsIgnoreCase(remote.getScheme())
+                        && remote.getHost() != null && remote.getUserInfo() == null
+                        && ("Needs reconnect".equals(state) || state.startsWith("Failed:"))) {
+                    list.addView(button("Use API key", v -> enterApiKey(id)));
+                }
             }
             list.addView(button("Add Home Assistant", v -> editIntegration(object("type", "home_assistant"))));
             list.addView(button("Add remote MCP", v -> editIntegration(object("type", "mcp_http"))));
@@ -536,12 +563,28 @@ public class MainActivity extends Activity {
             }
         } catch (Exception e) { showError(e.getMessage()); }
     }
+    private void enterApiKey(String id) {
+        EditText key = new EditText(this);
+        key.setSingleLine(true);
+        key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Use API key")
+                .setMessage("Paste an API key from this server's provider.")
+                .setView(key).setNegativeButton("Cancel", null)
+                .setPositiveButton("Connect", null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (invoke(object("action", "set_api_key", "id", id, "key", key.getText().toString()))) {
+                dialog.dismiss();
+                showIntegrations();
+            }
+        }));
+        dialog.show();
+    }
     private void connectRegistry(String name, String url, boolean oauth) {
         String id = UUID.randomUUID().toString();
         JSONObject integration = object("id", id, "name", name, "url", url,
                 "type", oauth ? "mcp_o_auth" : "mcp_http", "enabled", true);
         if (invoke(object("action", "save_integration", "integration", integration))) {
-            if (oauth) invoke(object("action", "signin", "id", id));
+            if (oauth) startSignIn(id);
             else pendingAuthDiscovery = id;
             showIntegrations();
         }
@@ -600,7 +643,7 @@ public class MainActivity extends Activity {
                 if (invoke(object("action", "save_integration", "integration", updated))) {
                     if (!item.has("id") && enabled.isChecked()) {
                         String id = updated.getString("id");
-                        if ("mcp_o_auth".equals(type)) invoke(object("action", "signin", "id", id));
+                        if ("mcp_o_auth".equals(type)) startSignIn(id);
                         else if ("mcp_http".equals(type) && !privateUrl.isChecked()
                                 && finalToken.getText().toString().trim().isEmpty()) pendingAuthDiscovery = id;
                     }
@@ -626,11 +669,43 @@ public class MainActivity extends Activity {
     }
     private boolean invoke(JSONObject request) {
         String action = request.optString("action");
-        if ("save_integration".equals(action) || "delete_integration".equals(action) || "signin".equals(action)) {
+        if ("save_integration".equals(action) || "delete_integration".equals(action)
+                || "set_api_key".equals(action)) {
             pendingAuthDiscovery = null;
         }
-        try { call(request); return true; }
+        try {
+            call(request);
+            if ("save_integration".equals(action) || "delete_integration".equals(action) || "set_api_key".equals(action)) {
+                signInId = null;
+                signInAttempt = null;
+            }
+            return true;
+        }
         catch (Exception e) { showError(e.getMessage()); return false; }
+    }
+    private void startSignIn(String id) {
+        if (signInAttempt != null) {
+            showError("Finish or cancel the current sign-in first.");
+            return;
+        }
+        pendingAuthDiscovery = null;
+        try {
+            JSONObject result = (JSONObject) call(object("action", "signin", "id", id));
+            signInId = id;
+            signInAttempt = result.getString("attempt");
+            if ("integrations".equals(screen)) showIntegrations();
+        } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void cancelSignIn() {
+        if (signInAttempt != null && invoke(object("action", "cancel_signin", "id", signInId, "attempt", signInAttempt))) {
+            signInId = null;
+            signInAttempt = null;
+            if ("integrations".equals(screen)) showIntegrations();
+        }
+    }
+    private boolean matchesSignIn(JSONObject event) {
+        return signInId != null && signInId.equals(event.optString("id"))
+                && signInAttempt != null && signInAttempt.equals(event.optString("attempt"));
     }
     private void dismissApproval() {
         if (approvalDialog != null) {

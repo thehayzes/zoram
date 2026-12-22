@@ -665,6 +665,33 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn api_key_is_sent_as_a_bearer_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::oauth::ensure_tls_provider();
+        let mut integration = Integration::new("Server", Kind::McpHttp {
+            url: "https://example.com/mcp".into(), token: String::new(),
+        });
+        integration.set_api_key("test-key").unwrap();
+        let Kind::McpHttp { token, .. } = integration.kind else { panic!("expected remote MCP") };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut buffer = [0; 1024];
+                let read = socket.read(&mut buffer).await.unwrap();
+                assert_ne!(read, 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            String::from_utf8(request).unwrap()
+        });
+        assert!(mcp_http(&format!("http://{address}/mcp"), &token, McpHandler::default(), false).await.is_err());
+        assert!(server.await.unwrap().to_ascii_lowercase().contains("\r\nauthorization: bearer test-key\r\n"));
+    }
+
     #[test]
     fn voice_tool_shortlist_matches_request_without_unrelated_schemas() {
         let tools = Tools {

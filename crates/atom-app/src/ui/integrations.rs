@@ -225,6 +225,7 @@ enum Action {
     CancelDelete,
     Delete(usize),
     SignIn(Uuid),
+    EnterApiKey(Uuid),
     CancelSignIn(Uuid, Uuid),
     AddAndSignIn(Integration),
     AddAndDetectAuth(Integration),
@@ -371,7 +372,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     ui.colored_label(color, "●");
                     ui.label(text);
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let mut enabled = integration.enabled;
                     if ui.checkbox(&mut enabled, "Enabled").changed() {
                         action = Some(Action::Toggle(index));
@@ -385,6 +386,12 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
                             if ui.button("Cancel sign-in").clicked() {
                                 action = Some(Action::CancelSignIn(sign_in.id, sign_in.attempt));
+                            }
+                            if integration.enabled && integration.can_enter_api_key()
+                                && matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect | State::Failed(_)))
+                                && ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new("Use API key")).clicked()
+                            {
+                                action = Some(Action::EnterApiKey(integration.id));
                             }
                         } else {
                             let reconnect = matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect));
@@ -447,6 +454,9 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             app.apply_integrations();
         }
         Some(Action::SignIn(id)) => start_sign_in(app, id),
+        Some(Action::EnterApiKey(id)) => {
+            app.api_key_prompt = Some(super::ApiKeyPrompt { id, key: String::new(), error: None });
+        }
         Some(Action::AddAndSignIn(integration)) => {
             let id = integration.id;
             app.integrations.push(integration);
@@ -465,6 +475,31 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         }
         Some(Action::CancelSignIn(id, attempt)) => app.agent.send(Command::CancelIntegrationSignIn { id, attempt }),
         None => {}
+    }
+    if let Some(mut prompt) = app.api_key_prompt.take() {
+        let mut open = true;
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("Use API key").open(&mut open).collapsible(false).show(ui.ctx(), |ui| {
+            ui.label("Paste an API key from this server's provider.");
+            ui.add(egui::TextEdit::singleline(&mut prompt.key).password(true));
+            if let Some(error) = &prompt.error { ui.colored_label(theme::ERROR, error); }
+            ui.horizontal(|ui| {
+                save = ui.button("Connect").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if save {
+            let result = app.integrations.iter_mut().find(|integration| integration.id == prompt.id)
+                .ok_or_else(|| "Integration no longer exists.".to_owned())
+                .and_then(|integration| integration.set_api_key(&prompt.key));
+            match result {
+                Ok(()) => app.apply_integrations(),
+                Err(error) => { prompt.error = Some(error); app.api_key_prompt = Some(prompt); }
+            }
+        } else if open && !cancel {
+            app.api_key_prompt = Some(prompt);
+        }
     }
 }
 

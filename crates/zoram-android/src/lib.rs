@@ -98,8 +98,8 @@ fn event(event: Event) -> Value {
             json!({"type":"signin_url", "id":id.to_string(), "attempt":attempt.to_string(), "url":url}),
         Event::IntegrationSignInCode { id, attempt, code } =>
             json!({"type":"signin_code", "id":id.to_string(), "attempt":attempt.to_string(), "code":code}),
-        Event::IntegrationSignInFinished { result, .. } =>
-            json!({"type":"signin_finished", "error":result.err()}),
+        Event::IntegrationSignInFinished { id, attempt, result } =>
+            json!({"type":"signin_finished", "id":id.to_string(), "attempt":attempt.to_string(), "error":result.err()}),
         Event::VoiceStatus { name, status } => json!({"type":"voice_status", "name":name, "status":status}),
         Event::RegistryResults(results) => json!({"type":"registry_results", "results":results}),
         Event::RegistryError(error) => json!({"type":"registry_error", "text":error}),
@@ -248,6 +248,15 @@ fn request(value: Value) -> Result<Value, String> {
             app.agent.send(Command::SetIntegrations(app.integrations.clone()));
             Ok(json!({}))
         }
+        "set_api_key" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            let key = required(&value, "key")?;
+            let integration = app.integrations.iter_mut().find(|i| i.id == id)
+                .ok_or("Integration no longer exists.")?;
+            integration.set_api_key(key)?;
+            app.agent.send(Command::SetIntegrations(app.integrations.clone()));
+            Ok(json!({}))
+        }
         "send" => { app.agent.send(Command::Send(required(&value, "text")?.to_owned())); Ok(json!({})) }
         "cancel" => { app.agent.send(Command::Cancel); Ok(json!({})) }
         "clear" => { app.agent.send(Command::Clear); Ok(json!({})) }
@@ -263,7 +272,14 @@ fn request(value: Value) -> Result<Value, String> {
         }
         "signin" => {
             let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
-            app.agent.send(Command::SignInIntegration { id, attempt: uuid::Uuid::new_v4() });
+            let attempt = uuid::Uuid::new_v4();
+            app.agent.send(Command::SignInIntegration { id, attempt });
+            Ok(json!({"attempt":attempt.to_string()}))
+        }
+        "cancel_signin" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            let attempt = uuid::Uuid::parse_str(required(&value, "attempt")?).map_err(|e| e.to_string())?;
+            app.agent.send(Command::CancelIntegrationSignIn { id, attempt });
             Ok(json!({}))
         }
         "poll" => {
@@ -326,6 +342,16 @@ mod tests {
         let value = event(Event::Approval { id, prompt: "Allow?".into() });
         assert_eq!(value["id"], id.to_string());
         assert_eq!(value["text"], "Allow?");
+    }
+
+    #[test]
+    fn sign_in_completion_includes_its_attempt_identity() {
+        let id = uuid::Uuid::new_v4();
+        let attempt = uuid::Uuid::new_v4();
+        let value = event(Event::IntegrationSignInFinished { id, attempt, result: Ok(()) });
+        assert_eq!(value["id"], id.to_string());
+        assert_eq!(value["attempt"], attempt.to_string());
+        assert!(value["error"].is_null());
     }
 
     #[test]

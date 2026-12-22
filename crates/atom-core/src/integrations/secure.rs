@@ -270,7 +270,8 @@ mod tests {
     fn stores_credentials_outside_configuration_and_removes_old_entries() {
         let path = path();
         let store = MemoryStore::default();
-        let items = examples();
+        let mut items = examples();
+        items[1].set_api_key("remote-token").unwrap();
         save_with_store(&path, &items, &store).unwrap();
         let file = std::fs::read_to_string(&path).unwrap();
         for secret in [

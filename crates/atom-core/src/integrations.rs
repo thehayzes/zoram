@@ -102,6 +102,26 @@ impl Integration {
         }
     }
 
+    /// Bearer API keys may only be entered for a public HTTPS remote.
+    pub fn can_enter_api_key(&self) -> bool {
+        matches!(&self.kind, Kind::McpHttp { url, .. }
+            if !self.private_url && crate::oauth::validate_url(url).is_ok())
+    }
+
+    pub fn set_api_key(&mut self, key: &str) -> Result<(), String> {
+        if !self.can_enter_api_key() {
+            return Err("API keys require a public HTTPS MCP URL without embedded credentials.".into());
+        }
+        let key = key.trim();
+        if key.is_empty() || !key.bytes().all(|byte| (33..=126).contains(&byte)) {
+            return Err("Enter an API key without spaces or control characters.".into());
+        }
+        if let Kind::McpHttp { token, .. } = &mut self.kind {
+            *token = key.to_owned();
+        }
+        Ok(())
+    }
+
     /// Whether credentials are still missing, so the first step is signing in.
     pub fn signed_out(&self) -> bool {
         match &self.kind {
@@ -248,6 +268,26 @@ mod tests {
         assert!(!integration.can_discover_oauth());
         integration.kind = Kind::McpHttp { url: "https://user:password@example.com/mcp".into(), token: String::new() };
         assert!(!integration.can_discover_oauth());
+    }
+
+    #[test]
+    fn api_keys_require_a_safe_remote_and_valid_bearer_value() {
+        let mut integration = Integration::new("Server", Kind::McpHttp {
+            url: "https://example.com/mcp".into(), token: String::new(),
+        });
+        for key in ["", "key with spaces", "key\r\nheader", "non-ascii-é"] {
+            assert!(integration.set_api_key(key).is_err());
+            assert!(matches!(&integration.kind, Kind::McpHttp { token, .. } if token.is_empty()));
+        }
+        integration.set_api_key(" key-123 ").unwrap();
+        assert!(matches!(&integration.kind, Kind::McpHttp { token, .. } if token == "key-123"));
+        for url in ["http://example.com/mcp", "https://user:pass@example.com/mcp"] {
+            integration.kind = Kind::McpHttp { url: url.into(), token: String::new() };
+            assert!(integration.set_api_key("key").is_err());
+        }
+        integration.kind = Kind::McpHttp { url: "https://example.com/mcp".into(), token: String::new() };
+        integration.private_url = true;
+        assert!(integration.set_api_key("key").is_err());
     }
 
     #[test]
