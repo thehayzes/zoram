@@ -14,6 +14,7 @@ pub mod tools;
 pub mod update;
 pub mod voice;
 pub mod voice_config;
+pub mod voice_llm;
 #[cfg(feature = "voice")]
 pub mod voice_engine;
 

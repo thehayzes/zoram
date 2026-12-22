@@ -33,11 +33,33 @@ pub fn stream_chat(
     messages: Vec<Message>,
     tools: Vec<Value>,
 ) -> impl Stream<Item = Result<Chunk>> {
+    stream_chat_with_limit(client, config, messages, tools, None)
+}
+
+pub fn stream_voice_chat(
+    client: reqwest::Client,
+    config: &Config,
+    messages: Vec<Message>,
+    tools: Vec<Value>,
+) -> impl Stream<Item = Result<Chunk>> {
+    stream_chat_with_limit(client, config, messages, tools, Some(128))
+}
+
+fn stream_chat_with_limit(
+    client: reqwest::Client,
+    config: &Config,
+    messages: Vec<Message>,
+    tools: Vec<Value>,
+    max_tokens: Option<u32>,
+) -> impl Stream<Item = Result<Chunk>> {
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let api_key = config.api_key.clone();
     let mut body = json!({ "model": config.model, "messages": messages.iter().map(wire_message).collect::<Vec<_>>(), "stream": true });
     if !tools.is_empty() {
         body["tools"] = Value::Array(tools);
+    }
+    if let Some(max_tokens) = max_tokens {
+        body["max_tokens"] = json!(max_tokens);
     }
 
     try_stream! {

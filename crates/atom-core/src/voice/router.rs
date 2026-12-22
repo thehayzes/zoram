@@ -30,8 +30,8 @@ impl<R> HomeAssistantRouter<R> {
         {
             bail!("Home Assistant URL must be an HTTP(S) address without credentials or a query");
         }
-        let path = format!("{}/api/conversation/process", endpoint.path().trim_end_matches('/'));
-        endpoint.set_path(&path);
+        endpoint.path_segments_mut().map_err(|_| anyhow::anyhow!("invalid Home Assistant URL"))?
+            .pop_if_empty().extend(["api", "conversation", "process"]);
         if token.trim().is_empty() {
             bail!("Home Assistant access token is required");
         }
@@ -202,11 +202,32 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
+    #[tokio::test]
+    async fn home_assistant_failure_does_not_retry_an_action_via_fallback() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            assert_ne!(stream.read(&mut request).await.unwrap(), 0);
+            stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut router = HomeAssistantRouter::new(
+            &format!("http://{address}"), "test-token", Fallback(calls.clone())
+        ).unwrap();
+        assert!(router.route("Turn on the light").await.is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        server.await.unwrap();
+    }
+
     #[test]
     fn rejects_invalid_credentials_and_urls() {
         let fallback = || Fallback(Arc::new(AtomicUsize::new(0)));
         assert!(HomeAssistantRouter::new("https://user:pass@example.com", "token", fallback()).is_err());
         assert!(HomeAssistantRouter::new("https://example.com?token=secret", "token", fallback()).is_err());
         assert!(HomeAssistantRouter::new("http://example.com", "", fallback()).is_err());
+        let router = HomeAssistantRouter::new("https://example.com/ha%20proxy", "token", fallback()).unwrap();
+        assert_eq!(router.endpoint.as_str(), "https://example.com/ha%20proxy/api/conversation/process");
     }
 }

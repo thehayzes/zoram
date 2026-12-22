@@ -35,14 +35,32 @@ The standalone pipeline now includes bounded 16 kHz PCM capture with VAD
 endpointing, transcription, routing and synthesis stages. Its Home Assistant
 router explicitly selects the built-in local agent and only falls back when HA
 returns `no_intent_match`; other HA errors are not retried as actions. These
-stages are tested with mock engines and a mock HA server, but are not yet
-connected to satellite audio or the application's LLM agent.
+stages are tested with mock engines and a mock HA server. An isolated session
+connects them to ESPHome audio and FLAC playback in fake-satellite tests, but
+is not yet started by the application or connected to its LLM agent.
+
+An opt-in `voice_engine::tests::real_models_process_bundled_speech_and_generate_audio`
+test runs Silero VAD, Whisper tiny.en, and Piper lessac-low on CPU using public
+Sherpa model bundles and the bundled recording. Set `ZORAM_TEST_VOICE_MODELS`
+to a directory containing `silero_vad.onnx` and the extracted
+`sherpa-onnx-whisper-tiny.en` and `vits-piper-en_US-lessac-low` directories,
+then run the test with the `voice` feature and `--ignored`. This verifies local
+inference, not Voice PE hardware or the running application.
+The current Sherpa bindings can terminate the process or return unchecked null
+pointers when loading invalid models. File-existence checks do not make
+arbitrary models safe, so production model loading remains disabled.
+
+An isolated voice LLM router can use a short prompt, a 128-token output cap,
+per-satellite conversation history and a lexical shortlist of tool schemas. It
+honors the same tool approval prompts as chat. This shortlist is not a lazy
+tool index, and the router is not yet attached to the running voice host.
 
 For media-player playback, the feature-gated clip server converts Piper's WAV
 output to FLAC with the pure-Rust `flacenc` encoder and serves bounded,
-short-lived clips at unguessable URLs. This is not yet wired to ESPHome TTS
-events. Clip delivery is HTTP: use a trusted network, since anyone who obtains
-a URL before it expires can fetch that audio.
+short-lived clips at unguessable URLs. The isolated session sends the URL using
+ESPHome TTS events, but the live host does not yet start that session. Clip
+delivery is HTTP: use a trusted network, since anyone who obtains a URL before
+it expires can fetch that audio.
 
 Voice settings, including the Home Assistant token and satellite encryption
 keys, are stored in `voice.toml`, not the OS credential store. On Unix the file

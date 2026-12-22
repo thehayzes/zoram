@@ -75,6 +75,21 @@ impl Tools {
         self.specs.clone()
     }
 
+    /// Selects a small lexical shortlist for a spoken request.
+    pub fn voice_specs(&self, transcript: &str) -> Vec<Value> {
+        let query = voice_terms(transcript);
+        let mut matches: Vec<_> = self.specs.iter().enumerate().filter_map(|(index, spec)| {
+            let function = &spec["function"];
+            let name = function["name"].as_str().unwrap_or_default();
+            let description = function["description"].as_str().unwrap_or_default();
+            let terms = voice_terms(&format!("{name} {description}"));
+            let score = query.intersection(&terms).count();
+            (score > 0).then_some((index, score, spec))
+        }).collect();
+        matches.sort_by_key(|(index, score, _)| (std::cmp::Reverse(*score), *index));
+        matches.into_iter().take(8).map(|(_, _, spec)| spec.clone()).collect()
+    }
+
     pub fn display_name(&self, exposed: &str) -> String {
         self.routes.get(exposed).map_or_else(|| exposed.to_owned(), |r| r.tool.clone())
     }
@@ -131,6 +146,22 @@ impl Tools {
             Err(_) => Output::text("Error: the tool timed out"),
         }
     }
+}
+
+fn voice_terms(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter_map(|term| {
+            let mut word = term.to_ascii_lowercase();
+            if word.len() > 3 && word.ends_with('s') { word.pop(); }
+            if word.len() < 3 || matches!(word.as_str(),
+                "the" | "and" | "for" | "you" | "can" | "please" | "what" |
+                "with" | "that" | "this" | "from" | "your" | "have" | "using"
+            ) {
+                None
+            } else {
+                Some(word)
+            }
+        }).collect()
 }
 
 /// Connects every enabled integration at once. Failures are reported per
@@ -479,6 +510,22 @@ fn truncate(mut text: String, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn voice_tool_shortlist_matches_request_without_unrelated_schemas() {
+        let tools = Tools {
+            specs: vec![
+                json!({"function":{"name":"home__turn_on","description":"Turn on a light"}}),
+                json!({"function":{"name":"mail__send","description":"Send an email"}}),
+                json!({"function":{"name":"home__list","description":"List lights"}}),
+            ],
+            routes: HashMap::new(),
+        };
+        let selected = tools.voice_specs("Please turn on the lights");
+        let names: Vec<_> = selected.iter().map(|spec| spec["function"]["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["home__turn_on", "home__list"]);
+        assert!(tools.voice_specs("xyzzy").is_empty());
+    }
 
     #[test]
     fn mcp_annotation_defaults_and_precedence() {

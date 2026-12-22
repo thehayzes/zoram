@@ -305,6 +305,95 @@ impl Tts for SherpaTts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice::{run_utterance, AudioInput, PipelineEvent, Router};
+    use tokio::sync::mpsc;
+
+    struct TestRouter;
+
+    #[async_trait::async_trait]
+    impl Router for TestRouter {
+        async fn route(&mut self, transcript: &str) -> Result<String> {
+            ensure!(!transcript.trim().is_empty(), "empty transcript");
+            Ok("I heard you.".into())
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires public test models in ZORAM_TEST_VOICE_MODELS"]
+    async fn real_models_process_bundled_speech_and_generate_audio() {
+        let root = PathBuf::from(
+            std::env::var_os("ZORAM_TEST_VOICE_MODELS").expect("set ZORAM_TEST_VOICE_MODELS"),
+        );
+        let whisper = root.join("sherpa-onnx-whisper-tiny.en");
+        let piper = root.join("vits-piper-en_US-lessac-low");
+        let mut vad = SherpaVad::load(root.join("silero_vad.onnx")).await.unwrap();
+        let mut stt = SherpaStt::load(WhisperModel {
+            encoder: whisper.join("tiny.en-encoder.int8.onnx"),
+            decoder: whisper.join("tiny.en-decoder.int8.onnx"),
+            tokens: whisper.join("tiny.en-tokens.txt"),
+            language: "en".into(),
+        })
+        .await
+        .unwrap();
+        let mut tts = SherpaTts::load(PiperModel {
+            model: piper.join("en_US-lessac-low.onnx"),
+            tokens: piper.join("tokens.txt"),
+            espeak_data: piper.join("espeak-ng-data"),
+        })
+        .await
+        .unwrap();
+        let wav = std::fs::read(whisper.join("test_wavs").join("0.wav")).unwrap();
+        let transcript = stt.transcribe(&wav).await.unwrap().to_lowercase();
+        assert!(transcript.contains("yellow lamps"), "{transcript}");
+
+        let mut reader = hound::WavReader::new(Cursor::new(wav)).unwrap();
+        let pcm: Vec<u8> = reader
+            .samples::<i16>()
+            .flat_map(|sample| sample.unwrap().to_le_bytes())
+            .collect();
+        let (input_tx, input_rx) = mpsc::channel(4);
+        let (event_tx, mut event_rx) = mpsc::channel(4);
+        let producer = tokio::spawn(async move {
+            for packet in pcm.chunks(1024) {
+                if input_tx.send(AudioInput::Pcm(packet.to_vec())).await.is_err() {
+                    return;
+                }
+            }
+            let _ = input_tx.send(AudioInput::End).await;
+        });
+        let pipeline = tokio::spawn(async move {
+            run_utterance(
+                input_rx,
+                event_tx,
+                &mut vad,
+                &mut stt,
+                &mut TestRouter,
+                &mut tts,
+            )
+            .await
+        });
+        let mut saw_transcript = false;
+        let mut saw_audio = false;
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                PipelineEvent::Transcript(text) => {
+                    assert!(!text.trim().is_empty());
+                    saw_transcript = true;
+                }
+                PipelineEvent::Audio(audio) => {
+                    let reader = hound::WavReader::new(Cursor::new(audio)).unwrap();
+                    assert_eq!(reader.spec().channels, 1);
+                    assert!(reader.duration() > 0);
+                    saw_audio = true;
+                }
+                PipelineEvent::NoSpeech => panic!("VAD did not detect the bundled speech"),
+                _ => {}
+            }
+        }
+        producer.await.unwrap();
+        pipeline.await.unwrap().unwrap();
+        assert!(saw_transcript && saw_audio);
+    }
 
     #[test]
     fn wav_round_trip_and_clipping() {

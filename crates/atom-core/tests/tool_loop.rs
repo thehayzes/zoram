@@ -311,6 +311,43 @@ fn mcp_approval_controls_actual_tool_execution() {
     }
 }
 
+#[tokio::test]
+async fn voice_model_respects_mcp_approval() {
+    use atom_core::voice::Router;
+    use atom_core::voice_llm::{VoiceApproval, VoiceLlmRouter};
+
+    struct Deny;
+    #[async_trait::async_trait]
+    impl VoiceApproval for Deny {
+        async fn approve(&mut self, prompt: &str) -> anyhow::Result<bool> {
+            assert!(prompt.contains("delete_item"));
+            Ok(false)
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let server = tokio::spawn(serve_mcp_model(
+        listener, serde_json::json!({"destructiveHint": true}), calls.clone(),
+    ));
+    let integration = Integration::new("My Server", Kind::McpHttp {
+        url: format!("http://127.0.0.1:{port}/mcp"), token: String::new(),
+    });
+    let (tools, statuses) = atom_core::tools::connect(&[integration]).await;
+    assert!(matches!(statuses[0].state, State::Connected { .. }));
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}/v1"), api_key: String::new(),
+        model: "test".into(), system_prompt: String::new(),
+    };
+    let mut router = VoiceLlmRouter::new(reqwest::Client::new(), config, Arc::new(tools), Deny);
+    assert_eq!(router.route("delete item").await.unwrap(), "Action cancelled.");
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(router.route("weather forecast").await.is_err());
+    assert!(calls.lock().unwrap().is_empty());
+    server.abort();
+}
+
 #[test]
 fn changed_model_settings_apply_to_the_next_turn() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

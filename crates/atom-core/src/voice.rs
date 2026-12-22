@@ -7,12 +7,16 @@ mod capture;
 mod clips;
 #[cfg(feature = "voice")]
 mod pipeline;
+#[cfg(feature = "voice")]
+mod session;
 mod router;
 pub use capture::{CaptureResult, UtteranceCapture};
 #[cfg(feature = "voice")]
 pub use clips::{ClipServer, ClipStore};
 #[cfg(feature = "voice")]
 pub use pipeline::{run_utterance, AudioInput, PipelineEvent};
+#[cfg(feature = "voice")]
+pub use session::run_satellite_session;
 pub use router::HomeAssistantRouter;
 
 pub const HELLO_REQUEST: u32 = 1;
