@@ -513,6 +513,10 @@ public class MainActivity extends Activity {
                     phraseText.toString(), false);
             phrases.setSingleLine(false);
             form.addView(label("Used for matching replies and successful actions without a spoken response.", 13));
+            CheckBox shortActionAck = new CheckBox(this);
+            shortActionAck.setText("Use a short acknowledgement instead of detailed successful action replies");
+            shortActionAck.setChecked(voice.optBoolean("short_action_ack", false));
+            form.addView(shortActionAck);
             voiceSave = button("Save voice settings", v -> {
                 JSONArray updatedSatellites = new JSONArray();
                 for (VoiceSatelliteInputs satellite : satellites) {
@@ -535,7 +539,8 @@ public class MainActivity extends Activity {
                         "vad_model", vad.getText().toString().trim(),
                         "ha_first", haFirst.isChecked(), "stt_model", stt.getText().toString().trim(),
                         "tts_voice", tts.getText().toString().trim(), "ha_url", haUrl.getText().toString().trim(),
-                        "ha_token", haToken.getText().toString(), "ack_phrases", updatedPhrases);
+                        "ha_token", haToken.getText().toString(), "ack_phrases", updatedPhrases,
+                        "short_action_ack", shortActionAck.isChecked());
                 if (invoke(object("action", "save_voice", "voice", updated))) {
                     voiceStatuses.clear();
                     showChat();

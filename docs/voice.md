@@ -94,6 +94,11 @@ a successful action with no speech and an empty failure list, the first phrase
 is used as its acknowledgement. Edit the phrase list in desktop or Android voice
 settings; an empty list disables it. Separate acknowledgements for spoken
 replies and early-ack mode are not yet implemented.
+Optionally, enable **Use a short acknowledgement instead of detailed successful
+action replies** to use the cached first phrase for a successful Home Assistant
+action even when it supplies speech. This discards the detailed success reply;
+failures, partial failures, queries, and follow-up questions keep their spoken
+responses. It does not acknowledge before the action completes.
 In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS

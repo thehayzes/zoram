@@ -16,6 +16,7 @@ pub struct HomeAssistantRouter<R> {
     device_id: Option<String>,
     conversation_id: Option<String>,
     empty_action_ack: Option<String>,
+    short_action_ack: bool,
     fallback: R,
 }
 
@@ -49,6 +50,7 @@ impl<R> HomeAssistantRouter<R> {
             device_id: None,
             conversation_id: None,
             empty_action_ack: None,
+            short_action_ack: false,
             fallback,
         })
     }
@@ -60,6 +62,11 @@ impl<R> HomeAssistantRouter<R> {
 
     pub fn with_device_id(mut self, device_id: &str) -> Self {
         self.device_id = (!device_id.trim().is_empty()).then(|| device_id.trim().to_owned());
+        self
+    }
+
+    pub fn with_short_action_ack(mut self, enabled: bool) -> Self {
+        self.short_action_ack = enabled;
         self
     }
 
@@ -99,11 +106,15 @@ impl<R> HomeAssistantRouter<R> {
         if !matches!(response_type, "action_done" | "query_answer" | "error") {
             bail!("Home Assistant returned an unsupported conversation response");
         }
-        let speech = response.pointer("/speech/plain/speech").and_then(Value::as_str)
-            .filter(|text| !text.trim().is_empty())
+        let successful_action = response_type == "action_done"
+            && response.pointer("/data/failed").and_then(Value::as_array).is_some_and(Vec::is_empty);
+        let short_ack = self.short_action_ack && successful_action
+            && result.get("continue_conversation").and_then(Value::as_bool) != Some(true);
+        let speech = short_ack.then(|| self.empty_action_ack.as_deref()).flatten()
+            .or_else(|| response.pointer("/speech/plain/speech").and_then(Value::as_str)
+                .filter(|text| !text.trim().is_empty()))
             .or_else(|| {
-                (response_type == "action_done"
-                    && response.pointer("/data/failed").and_then(Value::as_array).is_some_and(Vec::is_empty))
+                successful_action
                     .then(|| self.empty_action_ack.as_deref())
                     .flatten()
             })
@@ -298,6 +309,41 @@ mod tests {
         assert!(router.route("Second").await.is_err());
         assert!(router.route("Third").await.is_err());
         assert!(router.route("Fourth").await.is_err());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn short_ack_preserves_failures_queries_and_follow_ups() {
+        let response = |kind, failed: Value| json!({
+            "response": {
+                "response_type": kind,
+                "speech": {"plain": {"speech": "Detailed response"}},
+                "data": {"failed": failed}
+            }
+        });
+        let mut follow_up = response("action_done", json!([]));
+        follow_up["conversation_id"] = json!("next-turn");
+        follow_up["continue_conversation"] = json!(true);
+        let (url, server) = mock_server(vec![
+            response("action_done", json!([])),
+            response("action_done", json!([{"name": "light"}])),
+            response("action_done", Value::Null),
+            response("query_answer", json!([])),
+            response("error", json!([])),
+            follow_up,
+            response("action_done", json!([])),
+        ]).await;
+        let mut router = HomeAssistantRouter::new(
+            &url, "test-token", Fallback(Arc::new(AtomicUsize::new(0)))
+        ).unwrap().with_empty_action_ack(Some("Okay".into())).with_short_action_ack(true);
+        assert_eq!(router.route("First").await.unwrap(), "Okay");
+        for _ in 0..5 {
+            assert_eq!(router.route("Next").await.unwrap(), "Detailed response");
+        }
+        let mut normal = HomeAssistantRouter::new(
+            &url, "test-token", Fallback(Arc::new(AtomicUsize::new(0)))
+        ).unwrap().with_empty_action_ack(Some("Okay".into()));
+        assert_eq!(normal.route("Last").await.unwrap(), "Detailed response");
         server.await.unwrap();
     }
 

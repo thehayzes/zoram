@@ -199,6 +199,7 @@ fn request(value: Value) -> Result<Value, String> {
                 "ha_token": voice.ha_token,
                 "ha_first": voice.ha_first,
                 "ack_phrases": voice.ack_phrases,
+                "short_action_ack": voice.short_action_ack,
                 "http_bind": voice.http_bind
             }))
         }
@@ -264,6 +265,9 @@ fn request(value: Value) -> Result<Value, String> {
             if let Some(phrases) = voice_value.get("ack_phrases") {
                 voice.ack_phrases = serde_json::from_value(phrases.clone())
                     .map_err(|_| "Acknowledgement phrases must be a list of text.")?;
+            }
+            if let Some(enabled) = voice_value.get("short_action_ack").and_then(Value::as_bool) {
+                voice.short_action_ack = enabled;
             }
             if let Some(bind) = voice_value.get("http_bind").and_then(Value::as_str) {
                 voice.http_bind = bind.trim().to_owned();

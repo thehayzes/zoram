@@ -191,6 +191,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
         };
     }
     ui.weak("Used for matching replies and successful actions without a spoken response.");
+    ui.checkbox(&mut app.voice_config.short_action_ack, "Use a short acknowledgement instead of detailed successful action replies");
 
     if app.voice_editor.is_none() {
         if ui.button("Add satellite").clicked() {

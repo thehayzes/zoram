@@ -222,6 +222,7 @@ async fn run_onnx_voice(
     let status = emitter.clone();
     let vad_path = std::path::PathBuf::from(&config.vad_model);
     let ha_first = config.ha_first;
+    let short_action_ack = config.short_action_ack;
     let ha_url = config.ha_url.clone();
     let ha_token = config.ha_token.clone();
     let ack = config.ack_phrases.first().map(|phrase| phrase.trim().to_owned());
@@ -240,6 +241,7 @@ async fn run_onnx_voice(
                 AgentVoiceRouter::HomeAssistant(
                     crate::voice::HomeAssistantRouter::new(&ha_url, &ha_token, live)?
                         .with_empty_action_ack(ack)
+                        .with_short_action_ack(short_action_ack)
                         .with_device_id(&satellite.ha_device_id)
                 )
             } else {

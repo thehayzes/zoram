@@ -43,6 +43,8 @@ pub struct VoiceConfig {
     pub http_bind: String,
     #[serde(default = "default_ack_phrases")]
     pub ack_phrases: Vec<String>,
+    #[serde(default)]
+    pub short_action_ack: bool,
     #[serde(default = "default_ha_first")]
     pub ha_first: bool,
 }
@@ -84,6 +86,7 @@ impl Default for VoiceConfig {
             tts_command: String::new(),
             http_bind: default_http_bind(),
             ack_phrases: default_ack_phrases(),
+            short_action_ack: false,
             ha_first: default_ha_first(),
         }
     }
