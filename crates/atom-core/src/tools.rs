@@ -732,20 +732,39 @@ async fn mcp_stdio(
     use rmcp::transport::TokioChildProcess;
     use rmcp::ServiceExt;
 
+    let cmd = mcp_stdio_command(command, args, env);
+    let transport = TokioChildProcess::new(cmd).map_err(|e| format!("could not start `{command}`: {e}"))?;
+    handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
+}
+
+fn mcp_stdio_command(
+    command: &str,
+    args: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+) -> rmcp::transport::child_process::process_wrap::tokio::CommandWrap {
+    use rmcp::transport::child_process::process_wrap::tokio::CommandWrap;
+
     // On Windows, tools such as npx are .cmd scripts that only cmd.exe can launch.
     #[cfg(windows)]
     let mut cmd = {
         let mut cmd = tokio::process::Command::new("cmd");
         cmd.arg("/C").arg(command);
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         cmd
     };
     #[cfg(not(windows))]
     let mut cmd = tokio::process::Command::new(command);
 
     cmd.args(args).envs(env);
-    let transport = TokioChildProcess::new(cmd).map_err(|e| format!("could not start `{command}`: {e}"))?;
-    handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
+    #[cfg(windows)]
+    {
+        let mut wrapped = CommandWrap::from(cmd);
+        wrapped.wrap(rmcp::transport::child_process::process_wrap::tokio::CreationFlags(0x0800_0000));
+        wrapped
+    }
+    #[cfg(not(windows))]
+    {
+        CommandWrap::from(cmd)
+    }
 }
 
 async fn mcp_http(url: &str, token: &str, handler: McpHandler, auto_oauth: bool) -> Result<McpService, ConnectError> {
@@ -906,6 +925,45 @@ fn truncate(mut text: String, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_mcp_children_do_not_show_a_console_window() {
+        use std::os::windows::process::CommandExt as _;
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tools::tests::windows_mcp_console_probe", "--ignored", "--nocapture"])
+            .creation_flags(0x0000_0008) // DETACHED_PROCESS, like the GUI app without a console
+            .output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        assert!(stdout.contains("1 passed"), "console probe did not run: {stdout}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "launched by windows_mcp_children_do_not_show_a_console_window"]
+    async fn windows_mcp_console_probe() {
+        use base64::Engine as _;
+        use rmcp::transport::{TokioChildProcess, Transport};
+
+        let script = r#"
+Add-Type 'using System; using System.Runtime.InteropServices; public class ConsoleProbe { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h); }'
+if ([ConsoleProbe]::IsWindowVisible([ConsoleProbe]::GetConsoleWindow())) {
+    '{"jsonrpc":"2.0","method":"visible"}'
+} else {
+    '{"jsonrpc":"2.0","method":"hidden"}'
+}
+"#;
+        let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let args = vec!["-NoProfile".into(), "-NonInteractive".into(), "-EncodedCommand".into(), encoded];
+        let command = mcp_stdio_command("powershell.exe", &args, &Default::default());
+        let mut transport = TokioChildProcess::new(command).unwrap();
+        let message = tokio::time::timeout(std::time::Duration::from_secs(30), transport.receive())
+            .await.unwrap().expect("console probe did not respond");
+        assert_eq!(serde_json::to_value(message).unwrap()["method"], "hidden");
+    }
 
     #[tokio::test]
     async fn anonymous_bearer_challenge_is_detected_without_misclassifying_basic_auth() {
