@@ -292,7 +292,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.hyperlink(remote);
-                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_registry_connect.is_none(),
+                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_auth_discovery.is_none(),
                             egui::Button::new(if exists { "Added" } else { "Connect" })).clicked() {
                             let integration = Integration::new(name, Kind::McpHttp {
                                 url: remote.clone(), token: String::new(),
@@ -302,7 +302,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                                 Err(error) => app.sign_in_error = Some(error),
                             }
                         }
-                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_registry_connect.is_none(), egui::Button::new("Connect with OAuth")).clicked() {
+                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new("Connect with OAuth")).clicked() {
                             let integration = Integration::new(name, Kind::McpOAuth {
                                 url: remote.clone(), client_id: String::new(), client_secret: String::new(),
                                 scopes: Vec::new(), callback_port: None,
@@ -329,7 +329,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         logo(ui, name);
                         ui.strong(*name);
                         let exists = app.integrations.iter().any(|i| i.name.eq_ignore_ascii_case(name));
-                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_registry_connect.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
+                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
                             let mut editor = Editor::blank(name, fields.clone());
                             if instant_anonymous(name) {
                                 match editor.build() {
@@ -389,7 +389,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         } else {
                             let reconnect = matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect));
                             let label = if reconnect { "Reconnect" } else { "Sign in" };
-                            if ui.add_enabled(app.sign_in.is_none() && app.pending_registry_connect.is_none(), egui::Button::new(label)).clicked() {
+                            if ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new(label)).clicked() {
                                 action = Some(Action::SignIn(integration.id));
                             }
                         }
@@ -457,7 +457,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             let id = integration.id;
             app.integrations.push(integration);
             app.apply_integrations();
-            app.pending_registry_connect = Some(id);
+            app.pending_auth_discovery = Some(id);
         }
         Some(Action::Add(integration)) => {
             app.integrations.push(integration);
@@ -763,8 +763,8 @@ fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
         ("Postman", "Sign in and authorize access. This is Postman's minimal endpoint; the EU server has different authentication requirements. See https://github.com/postmanlabs/postman-mcp-server", oauth_fields("https://mcp.postman.com/minimal")),
         ("Sentry", "Sign in and review the permissions requested. See https://docs.sentry.io/product/sentry-mcp/", oauth_fields("https://mcp.sentry.dev/mcp")),
         ("Neon", "Sign in and review the permissions. Database operations can change data; avoid production use without careful review. See https://github.com/neondatabase/mcp-server-neon", oauth_fields("https://mcp.neon.tech/mcp")),
-        ("Custom remote MCP", "Enter a streamable HTTP MCP URL and an optional bearer token.", Fields::Http { url: String::new(), token: String::new() }),
-        ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL, save, then select Sign in. Dynamic registration or a pre-registered client ID is required.", oauth_fields("")),
+        ("Custom remote MCP", "Enter a streamable HTTP MCP URL. Zoram will attempt sign-in if the server requests it.", Fields::Http { url: String::new(), token: String::new() }),
+        ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL. Dynamic registration or a pre-registered client ID is required.", oauth_fields("")),
         ("Custom local MCP", "Install the server's prerequisites and enter its command and environment variables as instructed by its provider.", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
     ]
 }
@@ -871,7 +871,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                     field(ui, "Callback port (optional)", |ui| ui.text_edit_singleline(callback_port));
                     ui.weak("Leave the client ID blank for automatic registration. A fixed callback uses http://localhost:PORT/callback.");
                 });
-                ui.weak("Secrets and tokens are stored unencrypted in Zoram's config directory.");
+                ui.weak("Secrets and tokens are stored in the system credential store.");
             }
         }
         if matches!(editor.fields, Fields::Stdio { .. } | Fields::Http { .. } | Fields::OAuth { .. }) {
@@ -906,6 +906,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
             Ok(integration) => {
                 let should_sign_in = editor.id.is_none() && integration.enabled
                     && (matches!(integration.kind, Kind::McpOAuth { .. }) || integration.signed_out());
+                let should_discover = editor.id.is_none() && integration.enabled && integration.can_discover_oauth();
                 let id = integration.id;
                 match app.integrations.iter_mut().find(|i| i.id == integration.id) {
                     Some(existing) => *existing = integration,
@@ -914,6 +915,7 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 app.editor = None;
                 app.apply_integrations();
                 if should_sign_in { start_sign_in(app, id); }
+                else if should_discover { app.pending_auth_discovery = Some(id); }
             }
             Err(message) => editor.error = Some(message),
         }

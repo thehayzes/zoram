@@ -53,7 +53,7 @@ public class MainActivity extends Activity {
     private AlertDialog approvalDialog;
     private static String approvalRequestId;
     private static String approvalPrompt;
-    private static String pendingRegistryConnect;
+    private static String pendingAuthDiscovery;
     private static boolean running;
     private static boolean thinking;
     private int thinkingFrame;
@@ -314,8 +314,8 @@ public class MainActivity extends Activity {
                     String id = item.getString("id");
                     String state = item.getString("status");
                     statuses.put(id, state);
-                    if (id.equals(pendingRegistryConnect) && !"Connecting".equals(state)) {
-                        pendingRegistryConnect = null;
+                    if (id.equals(pendingAuthDiscovery) && !"Connecting".equals(state)) {
+                        pendingAuthDiscovery = null;
                         if ("Needs reconnect".equals(state)) invoke(object("action", "signin", "id", id));
                     }
                 }
@@ -336,7 +336,7 @@ public class MainActivity extends Activity {
                 break;
             case "restore":
                 if (!event.optString("text").isEmpty()) {
-                    pendingRegistryConnect = null;
+                    pendingAuthDiscovery = null;
                     showError(event.optString("text"));
                 }
                 if ("integrations".equals(screen)) showIntegrations();
@@ -542,7 +542,7 @@ public class MainActivity extends Activity {
                 "type", oauth ? "mcp_o_auth" : "mcp_http", "enabled", true);
         if (invoke(object("action", "save_integration", "integration", integration))) {
             if (oauth) invoke(object("action", "signin", "id", id));
-            else pendingRegistryConnect = id;
+            else pendingAuthDiscovery = id;
             showIntegrations();
         }
     }
@@ -597,7 +597,15 @@ public class MainActivity extends Activity {
                     if (!s.isEmpty()) for (String scope : s.split("\\s+")) array.put(scope);
                     updated.put("scopes", array);
                 } else updated.put("token", finalToken.getText().toString());
-                if (invoke(object("action", "save_integration", "integration", updated))) showIntegrations();
+                if (invoke(object("action", "save_integration", "integration", updated))) {
+                    if (!item.has("id") && enabled.isChecked()) {
+                        String id = updated.getString("id");
+                        if ("mcp_o_auth".equals(type)) invoke(object("action", "signin", "id", id));
+                        else if ("mcp_http".equals(type) && !privateUrl.isChecked()
+                                && finalToken.getText().toString().trim().isEmpty()) pendingAuthDiscovery = id;
+                    }
+                    showIntegrations();
+                }
             } catch (JSONException e) { showError(e.getMessage()); }
         }));
     }
@@ -619,7 +627,7 @@ public class MainActivity extends Activity {
     private boolean invoke(JSONObject request) {
         String action = request.optString("action");
         if ("save_integration".equals(action) || "delete_integration".equals(action) || "signin".equals(action)) {
-            pendingRegistryConnect = null;
+            pendingAuthDiscovery = null;
         }
         try { call(request); return true; }
         catch (Exception e) { showError(e.getMessage()); return false; }

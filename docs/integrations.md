@@ -14,7 +14,8 @@ adds a bundled curated catalog and official MCP Registry search.
   URLs or automatically launched.
 - Desktop and Android can search the Registry and add remote HTTP or OAuth
   servers. An anonymous public HTTPS server that responds with a bearer challenge
-  starts OAuth discovery using that challenge when connected from Registry search.
+  starts OAuth discovery using that challenge when newly added from Registry
+  search or as a custom remote server.
   On later failures, its reconnect button starts discovery. API-key fallback is
   not yet implemented.
 - OAuth refresh failures are surfaced to desktop and Android clients as
