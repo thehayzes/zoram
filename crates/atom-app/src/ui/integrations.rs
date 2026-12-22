@@ -101,7 +101,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
 fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.heading("Voice satellites");
     ui.label("Configure a Home Assistant Voice PE/ESPHome satellite for Zoram's native voice host.");
-    ui.weak("Voice processing is not yet available; connecting does not enable microphone or playback.");
+    if atom_core::voice::processing_available() {
+        ui.weak("Configure the runtime and model paths below to enable voice processing.");
+    } else {
+        ui.weak("Voice processing is not available in this build.");
+    }
     if let Some(error) = &app.voice_load_error {
         ui.colored_label(theme::ERROR, format!("Could not load voice settings: {error}"));
     }
@@ -139,15 +143,15 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
         app.local_services = None;
     }
     ui.text_edit_singleline(&mut app.voice_config.http_bind);
-    ui.label("HTTP audio bind address");
+    ui.label("HTTP audio bind address (trusted networks only)");
+    ui.text_edit_singleline(&mut app.voice_config.onnx_runtime);
+    ui.label("ONNX Runtime library path");
+    ui.text_edit_singleline(&mut app.voice_config.vad_model);
+    ui.label("Silero VAD model path");
     ui.text_edit_singleline(&mut app.voice_config.stt_model);
     ui.label("STT model directory");
-    ui.text_edit_singleline(&mut app.voice_config.stt_command);
-    ui.label("STT command (optional; receives WAV at %WAV%)");
-    ui.text_edit_singleline(&mut app.voice_config.tts_command);
-    ui.label("TTS command (optional; receives text at %TEXT%, writes WAV to %WAV%)");
     ui.text_edit_singleline(&mut app.voice_config.tts_voice);
-    ui.label("TTS voice");
+    ui.label("Piper voice model path");
     ui.text_edit_singleline(&mut app.voice_config.ha_url);
     ui.label("Home Assistant URL");
     ui.add(egui::TextEdit::singleline(&mut app.voice_config.ha_token).password(true));

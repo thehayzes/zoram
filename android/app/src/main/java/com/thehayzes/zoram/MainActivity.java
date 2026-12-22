@@ -436,7 +436,9 @@ public class MainActivity extends Activity {
             page("Voice satellites");
             LinearLayout form = scrollPage();
             form.addView(label("Configure an ESPHome Voice PE or compatible satellite.", 15));
-            form.addView(label("Voice processing is not yet available; connecting does not enable microphone or playback.", 13));
+            form.addView(label(voice.optBoolean("processing_available")
+                    ? "Configure the runtime and model paths below to enable voice processing."
+                    : "Voice processing is not available in this build.", 13));
             voiceStatus = label("", 14);
             updateVoiceStatus();
             form.addView(voiceStatus);
@@ -452,11 +454,11 @@ public class MainActivity extends Activity {
             form.addView(button("Add satellite", v -> addVoiceSatellite(satelliteForms, satellites, new JSONObject())));
             form.addView(button("Find satellites", v -> discoverLocal("esp_home",
                     service -> addVoiceSatellite(satelliteForms, satellites, service))));
-            EditText httpBind = field(form, "HTTP audio bind address", voice.optString("http_bind"), false);
+            EditText httpBind = field(form, "HTTP audio bind address (trusted networks only)", voice.optString("http_bind"), false);
+            EditText onnxRuntime = field(form, "ONNX Runtime library path", voice.optString("onnx_runtime"), false);
+            EditText vad = field(form, "Silero VAD model path", voice.optString("vad_model"), false);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
-            EditText sttCommand = field(form, "STT command (optional)", voice.optString("stt_command"), false);
-            EditText ttsCommand = field(form, "TTS command (optional)", voice.optString("tts_command"), false);
-            EditText tts = field(form, "TTS voice", voice.optString("tts_voice"), false);
+            EditText tts = field(form, "Piper voice model path", voice.optString("tts_voice"), false);
             EditText haUrl = field(form, "Home Assistant URL", voice.optString("ha_url"), false);
             EditText haToken = field(form, "Home Assistant token", voice.optString("ha_token"), true);
             CheckBox haFirst = new CheckBox(this);
@@ -475,9 +477,9 @@ public class MainActivity extends Activity {
                 }
                 JSONObject updated = object("satellites", updatedSatellites,
                         "http_bind", httpBind.getText().toString().trim(),
+                        "onnx_runtime", onnxRuntime.getText().toString().trim(),
+                        "vad_model", vad.getText().toString().trim(),
                         "ha_first", haFirst.isChecked(), "stt_model", stt.getText().toString().trim(),
-                        "stt_command", sttCommand.getText().toString().trim(),
-                        "tts_command", ttsCommand.getText().toString().trim(),
                         "tts_voice", tts.getText().toString().trim(), "ha_url", haUrl.getText().toString().trim(),
                         "ha_token", haToken.getText().toString());
                 if (invoke(object("action", "save_voice", "voice", updated))) {

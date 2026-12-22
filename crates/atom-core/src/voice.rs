@@ -25,6 +25,10 @@ pub use router::HomeAssistantRouter;
 
 pub const HELLO_REQUEST: u32 = 1;
 
+pub const fn processing_available() -> bool {
+    cfg!(feature = "voice-onnx")
+}
+
 #[cfg(feature = "voice-pipeline")]
 use {
     axum as _,

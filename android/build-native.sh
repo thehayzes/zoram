@@ -16,8 +16,12 @@ export CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$CC_x86_64_linux_android"
 export CXX_x86_64_linux_android="$toolchain/x86_64-linux-android26-clang++"
 export AR_x86_64_linux_android="$toolchain/llvm-ar"
 
-cargo build --locked --release -p zoram-android --target aarch64-linux-android
-cargo build --locked --release -p zoram-android --target x86_64-linux-android
+features=()
+if [[ "${ZORAM_VOICE_ONNX:-0}" == "1" ]]; then
+    features+=(--features atom-core/voice-onnx)
+fi
+cargo build --locked --release -p zoram-android "${features[@]}" --target aarch64-linux-android
+cargo build --locked --release -p zoram-android "${features[@]}" --target x86_64-linux-android
 mkdir -p android/app/src/main/jniLibs/{arm64-v8a,x86_64}
 cp target/aarch64-linux-android/release/libzoram_android.so android/app/src/main/jniLibs/arm64-v8a/
 cp target/x86_64-linux-android/release/libzoram_android.so android/app/src/main/jniLibs/x86_64/

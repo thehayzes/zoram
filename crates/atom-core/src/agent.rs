@@ -122,6 +122,107 @@ impl Approvals {
     }
 }
 
+#[cfg(feature = "voice-onnx")]
+#[derive(Clone)]
+struct AgentVoiceApproval {
+    approvals: Arc<Approvals>,
+    emitter: Emitter,
+}
+
+#[cfg(feature = "voice-onnx")]
+#[async_trait::async_trait]
+impl crate::voice_llm::VoiceApproval for AgentVoiceApproval {
+    async fn approve(&mut self, prompt: &str) -> anyhow::Result<bool> {
+        Ok(self.approvals.request(&self.emitter, prompt.to_owned()).await)
+    }
+}
+
+#[cfg(feature = "voice-onnx")]
+type VoiceContext = (Config, Arc<Tools>);
+
+#[cfg(feature = "voice-onnx")]
+struct LiveVoiceRouter {
+    inner: crate::voice_llm::VoiceLlmRouter<AgentVoiceApproval>,
+    context: tokio::sync::watch::Receiver<VoiceContext>,
+}
+
+#[cfg(feature = "voice-onnx")]
+#[async_trait::async_trait]
+impl crate::voice::Router for LiveVoiceRouter {
+    async fn route(&mut self, transcript: &str) -> anyhow::Result<String> {
+        use anyhow::Context;
+        let (config, tools) = self.context.borrow_and_update().clone();
+        self.inner.update_context(config, tools);
+        tokio::select! {
+            biased;
+            changed = self.context.changed() => {
+                changed.context("voice agent context closed")?;
+                anyhow::bail!("agent settings or integrations changed during voice processing")
+            }
+            result = crate::voice::Router::route(&mut self.inner, transcript) => result,
+        }
+    }
+}
+
+#[cfg(feature = "voice-onnx")]
+enum AgentVoiceRouter {
+    Direct(LiveVoiceRouter),
+    HomeAssistant(crate::voice::HomeAssistantRouter<LiveVoiceRouter>),
+}
+
+#[cfg(feature = "voice-onnx")]
+#[async_trait::async_trait]
+impl crate::voice::Router for AgentVoiceRouter {
+    async fn route(&mut self, transcript: &str) -> anyhow::Result<String> {
+        match self {
+            Self::Direct(router) => crate::voice::Router::route(router, transcript).await,
+            Self::HomeAssistant(router) => crate::voice::Router::route(router, transcript).await,
+        }
+    }
+}
+
+#[cfg(feature = "voice-onnx")]
+async fn run_onnx_voice(
+    config: crate::voice_config::VoiceConfig,
+    client: reqwest::Client,
+    context: tokio::sync::watch::Sender<VoiceContext>,
+    approvals: Arc<Approvals>,
+    emitter: Emitter,
+) -> anyhow::Result<()> {
+    use crate::voice::{run_with_engines, VoiceStages};
+    use crate::voice_onnx::{initialize_runtime, OnnxStt, OnnxTts, OnnxVad};
+    if config.satellites.is_empty() { return Ok(()); }
+    emitter.emit(Event::VoiceStatus { name: "Voice".into(), status: "Loading speech models".into() });
+    initialize_runtime(std::path::Path::new(&config.onnx_runtime))?;
+    let stt = OnnxStt::load(config.stt_model.clone().into()).await?;
+    let tts = OnnxTts::load(config.tts_voice.clone().into()).await?;
+    let status = emitter.clone();
+    let vad_path = std::path::PathBuf::from(&config.vad_model);
+    let ha_first = config.ha_first;
+    let ha_url = config.ha_url.clone();
+    let ha_token = config.ha_token.clone();
+    run_with_engines(config, move |_| {
+        let (client, approvals, emitter, context) = (client.clone(), approvals.clone(), emitter.clone(), context.clone());
+        let (stt, tts, vad_path) = (stt.clone(), tts.clone(), vad_path.clone());
+        let (ha_url, ha_token) = (ha_url.clone(), ha_token.clone());
+        async move {
+            let receiver = context.subscribe();
+            let (config, tools) = receiver.borrow().clone();
+            let approval = AgentVoiceApproval { approvals, emitter };
+            let inner = crate::voice_llm::VoiceLlmRouter::new(client, config, tools, approval);
+            let live = LiveVoiceRouter { inner, context: receiver };
+            let router = if ha_first {
+                AgentVoiceRouter::HomeAssistant(crate::voice::HomeAssistantRouter::new(&ha_url, &ha_token, live)?)
+            } else {
+                AgentVoiceRouter::Direct(live)
+            };
+            Ok(VoiceStages { vad: OnnxVad::load(vad_path).await?, stt, router, tts })
+        }
+    }, move |name, status_text| {
+        status.emit(Event::VoiceStatus { name, status: status_text });
+    }).await
+}
+
 fn apply_sign_in(integrations: &mut [Integration], id: uuid::Uuid, token: Option<&str>) {
     for integration in integrations.iter_mut().filter(|integration| integration.id == id) {
         if let Some(token) = token {
@@ -153,6 +254,8 @@ struct Agent {
     registry_search: Option<JoinHandle<()>>,
     local_discovery: Option<(uuid::Uuid, JoinHandle<()>)>,
     voice: Option<JoinHandle<()>>,
+    #[cfg(feature = "voice-onnx")]
+    voice_context: tokio::sync::watch::Sender<VoiceContext>,
     integrations: Vec<Integration>,
     emitter: Emitter,
     connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>)>,
@@ -165,6 +268,11 @@ struct Agent {
 }
 
 impl Agent {
+    #[cfg(feature = "voice-onnx")]
+    fn update_voice_context(&self) {
+        self.voice_context.send_replace((self.config.clone(), self.tools.clone()));
+    }
+
     async fn reload_voice(&mut self) {
         if let Some(task) = self.voice.take() {
             task.abort();
@@ -172,15 +280,35 @@ impl Agent {
         }
         let emitter = self.emitter.clone();
         let error_emitter = emitter.clone();
-        self.voice = Some(tokio::spawn(async move {
-            if let Err(error) = crate::voice::host_loop(move |name, status| {
-                emitter.emit(crate::Event::VoiceStatus { name, status });
-            }).await {
-                error_emitter.emit(crate::Event::VoiceStatus {
-                    name: "Voice".into(), status: format!("Host failed: {error:#}"),
-                });
-            }
-        }));
+        #[cfg(not(feature = "voice-onnx"))]
+        {
+            self.voice = Some(tokio::spawn(async move {
+                if let Err(error) = crate::voice::host_loop(move |name, status| {
+                    emitter.emit(crate::Event::VoiceStatus { name, status });
+                }).await {
+                    error_emitter.emit(crate::Event::VoiceStatus {
+                        name: "Voice".into(), status: format!("Host failed: {error:#}"),
+                    });
+                }
+            }));
+        }
+        #[cfg(feature = "voice-onnx")]
+        {
+            let context = self.voice_context.clone();
+            let client = self.client.clone();
+            let approvals = self.approval.clone();
+            self.voice = Some(tokio::spawn(async move {
+                let result = match crate::voice_config::VoiceConfig::load() {
+                    Ok(config) => run_onnx_voice(config, client, context, approvals, emitter).await,
+                    Err(error) => Err(error.context("load voice settings")),
+                };
+                if let Err(error) = result {
+                    error_emitter.emit(Event::VoiceStatus {
+                        name: "Voice".into(), status: format!("Host failed: {error:#}"),
+                    });
+                }
+            }));
+        }
     }
 
     fn start_turn(&mut self, text: String) {
@@ -219,6 +347,8 @@ impl Agent {
             let _ = task.await;
         }
         self.tools = Arc::default();
+        #[cfg(feature = "voice-onnx")]
+        self.update_voice_context();
         for (id, (attempt, task)) in std::mem::take(&mut self.sign_ins) {
             task.abort();
             let _ = task.await;
@@ -296,7 +426,11 @@ impl Agent {
                 self.emitter.emit(Event::Cleared);
             }
             Command::SetIntegrations(list) => self.set_integrations(list).await,
-            Command::SetConfig(config) => self.config = config,
+            Command::SetConfig(config) => {
+                self.config = config;
+                #[cfg(feature = "voice-onnx")]
+                self.update_voice_context();
+            }
             Command::ReloadVoice => self.reload_voice().await,
             Command::SearchRegistry(query) => {
                 if let Some(task) = self.registry_search.take() {
@@ -424,6 +558,8 @@ async fn run(
     let (connected_tx, mut connected_rx) = unbounded_channel();
     let (install_done_tx, mut install_done_rx) = unbounded_channel();
     let (sign_in_done_tx, mut sign_in_done_rx) = unbounded_channel();
+    #[cfg(feature = "voice-onnx")]
+    let voice_context = tokio::sync::watch::channel((config.clone(), Arc::new(Tools::default()))).0;
     let mut agent = Agent {
         config,
         client: reqwest::Client::new(),
@@ -437,6 +573,8 @@ async fn run(
         registry_search: None,
         local_discovery: None,
         voice: None,
+        #[cfg(feature = "voice-onnx")]
+        voice_context,
         integrations,
         emitter,
         connected: connected_tx,
@@ -471,6 +609,8 @@ async fn run(
                     agent.connecting = None;
                     if !refresh_pending {
                         agent.tools = Arc::new(tools);
+                        #[cfg(feature = "voice-onnx")]
+                        agent.update_voice_context();
                         agent.auth_challenges = challenges;
                         tools_invalidated = false;
                         agent.emitter.emit(Event::Integrations(statuses));
@@ -482,6 +622,8 @@ async fn run(
                     agent.emitter.emit(Event::Error("An integration changed its tools. The response was stopped; some actions may already have run, so review before retrying.".into()));
                 }
                 agent.tools = Arc::default();
+                #[cfg(feature = "voice-onnx")]
+                agent.update_voice_context();
                 refresh_pending = true;
                 tools_invalidated = true;
             }
@@ -674,6 +816,144 @@ fn sanitize(history: &mut Vec<Message>) {
 mod tests {
     use super::*;
     use crate::protocol::{FunctionCall, ToolCall};
+
+    #[cfg(feature = "voice-onnx")]
+    #[tokio::test]
+    #[ignore = "requires ONNX Runtime and real speech model fixtures"]
+    async fn real_voice_host_routes_satellite_audio_through_home_assistant() {
+        use prost::Message as _;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use crate::voice::{encode_frame, read_frame};
+
+        #[derive(prost::Message)]
+        struct Audio {
+            #[prost(bytes, tag = "1")]
+            data: Vec<u8>,
+            #[prost(bool, tag = "2")]
+            end: bool,
+        }
+        #[derive(prost::Message)]
+        struct EventValue {
+            #[prost(string, tag = "1")]
+            name: String,
+            #[prost(string, tag = "2")]
+            value: String,
+        }
+        #[derive(prost::Message)]
+        struct VoiceEvent {
+            #[prost(int32, tag = "1")]
+            kind: i32,
+            #[prost(message, repeated, tag = "2")]
+            data: Vec<EventValue>,
+        }
+        async fn frame(stream: &mut tokio::net::TcpStream, expected: u32) -> Vec<u8> {
+            let (kind, data) = tokio::time::timeout(std::time::Duration::from_secs(30), read_frame(stream)).await.unwrap().unwrap();
+            assert_eq!(kind, expected);
+            data
+        }
+
+        let root = std::path::PathBuf::from(std::env::var("ZORAM_VOICE_TEST_DIR").unwrap());
+        let reader = hound::WavReader::open(root.join("jfk.wav")).unwrap();
+        let samples = reader.into_samples::<i16>().collect::<std::result::Result<Vec<_>, _>>().unwrap();
+        let ha = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ha_address = ha.local_addr().unwrap();
+        let ha_task = tokio::spawn(async move {
+            let (mut socket, _) = ha.accept().await.unwrap();
+            let mut request = vec![0; 8192];
+            let count = socket.read(&mut request).await.unwrap();
+            let headers = String::from_utf8_lossy(&request[..count]);
+            assert!(headers.starts_with("POST /api/conversation/process "));
+            let body = r#"{"response":{"response_type":"action_done","speech":{"plain":{"speech":"Hello, world."}}}}"#;
+            socket.write_all(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(), body
+            ).as_bytes()).await.unwrap();
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fake = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            frame(&mut socket, 1).await;
+            socket.write_all(&encode_frame(2, &[8, 1, 16, 10])).await.unwrap();
+            frame(&mut socket, 89).await;
+            socket.write_all(&encode_frame(90, &[8, 1, 24, 1])).await.unwrap();
+            frame(&mut socket, 91).await;
+            frame(&mut socket, 92).await;
+            frame(&mut socket, 92).await;
+            for samples in samples.chunks(512) {
+                let data = samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                socket.write_all(&encode_frame(106, &Audio { data, end: false }.encode_to_vec())).await.unwrap();
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            socket.write_all(&encode_frame(106, &Audio { data: vec![0; 1024], end: true }.encode_to_vec())).await.unwrap();
+            let mut heard = false;
+            let url = loop {
+                let event = VoiceEvent::decode(frame(&mut socket, 92).await.as_slice()).unwrap();
+                assert_ne!(event.kind, 0, "voice host returned an error");
+                if event.kind == 4 {
+                    heard = event.data.iter().any(|entry| entry.value.to_lowercase().contains("fellow americans"));
+                }
+                if event.kind == 8 {
+                    break event.data.into_iter().find(|entry| entry.name == "url").unwrap().value;
+                }
+            };
+            assert!(heard, "voice host did not transcribe the recording");
+            let audio = reqwest::get(url).await.unwrap().bytes().await.unwrap();
+            let mut flac = claxon::FlacReader::new(std::io::Cursor::new(audio)).unwrap();
+            assert!(flac.samples().any(|sample| sample.unwrap() != 0));
+        });
+        let config = crate::voice_config::VoiceConfig {
+            satellites: vec![crate::voice_config::SatelliteConfig {
+                name: "test".into(), host: "127.0.0.1".into(), port,
+                noise_psk: None, room: String::new(),
+            }],
+            onnx_runtime: std::env::var("ZORAM_ONNX_RUNTIME").unwrap(),
+            vad_model: root.join("silero_vad_v4.onnx").display().to_string(),
+            stt_model: root.join("parakeet").display().to_string(),
+            tts_voice: root.join("en_US-ljspeech-medium.onnx").display().to_string(),
+            http_bind: "127.0.0.1:0".into(),
+            ha_url: format!("http://{ha_address}"), ha_token: "test".into(), ha_first: true,
+            ..Default::default()
+        };
+        let (context, _) = tokio::sync::watch::channel((Config::default(), Arc::new(Tools::default())));
+        let (events, _) = mpsc::channel();
+        let emitter = Emitter { events, wake: Arc::new(|| {}) };
+        let host = tokio::spawn(run_onnx_voice(config, reqwest::Client::new(), context, Arc::default(), emitter));
+        tokio::time::timeout(std::time::Duration::from_secs(60), fake).await.unwrap().unwrap();
+        ha_task.await.unwrap();
+        host.abort();
+        let _ = host.await;
+    }
+
+    #[cfg(feature = "voice-onnx")]
+    #[tokio::test]
+    async fn changing_agent_context_cancels_voice_model_request() {
+        use crate::voice::Router;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = Config {
+            base_url: format!("http://{}", listener.local_addr().unwrap()),
+            api_key: String::new(),
+            model: "test".into(),
+            system_prompt: String::new(),
+        };
+        let tools = Arc::new(Tools::default());
+        let (sender, receiver) = tokio::sync::watch::channel((config.clone(), tools.clone()));
+        let (events, _) = mpsc::channel();
+        let approval = AgentVoiceApproval {
+            approvals: Arc::new(Approvals::default()),
+            emitter: Emitter { events, wake: Arc::new(|| {}) },
+        };
+        let mut router = LiveVoiceRouter {
+            inner: crate::voice_llm::VoiceLlmRouter::new(reqwest::Client::new(), config.clone(), tools.clone(), approval),
+            context: receiver,
+        };
+        let task = tokio::spawn(async move { router.route("Hello").await });
+        let (socket, _) = tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept()).await.unwrap().unwrap();
+        sender.send_replace((config, tools));
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), task).await.unwrap().unwrap();
+        assert!(result.unwrap_err().to_string().contains("changed during voice processing"));
+        drop(socket);
+    }
 
     async fn next_event(events: &mpsc::Receiver<Event>) -> Event {
         tokio::time::timeout(std::time::Duration::from_secs(2), async {

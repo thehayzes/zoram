@@ -29,6 +29,12 @@ impl<A: VoiceApproval> VoiceLlmRouter<A> {
         Self { client, config, tools, approval, history: Vec::new() }
     }
 
+    #[cfg(feature = "voice-onnx")]
+    pub(crate) fn update_context(&mut self, config: Config, tools: Arc<Tools>) {
+        self.config = config;
+        self.tools = tools;
+    }
+
     async fn route_inner(&mut self, transcript: &str) -> Result<String> {
         if transcript.trim().is_empty() || transcript.len() > 8192 {
             bail!("voice transcript is empty or too large");

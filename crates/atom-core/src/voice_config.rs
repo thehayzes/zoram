@@ -20,6 +20,10 @@ pub struct VoiceConfig {
     #[serde(default = "default_tts")]
     pub tts_voice: String,
     #[serde(default)]
+    pub onnx_runtime: String,
+    #[serde(default)]
+    pub vad_model: String,
+    #[serde(default)]
     pub stt_command: String,
     #[serde(default)]
     pub tts_command: String,
@@ -46,7 +50,7 @@ pub struct SatelliteConfig {
 fn default_stt() -> String { "sherpa".into() }
 fn default_stt_model() -> String { "models/stt".into() }
 fn default_tts() -> String { "en_US-lessac-medium".into() }
-fn default_http_bind() -> String { "127.0.0.1:8765".into() }
+fn default_http_bind() -> String { "0.0.0.0:8765".into() }
 fn default_port() -> u16 { 6053 }
 fn default_ack_phrases() -> Vec<String> { vec!["Okay".into(), "Roger that".into(), "Done".into()] }
 fn default_ha_first() -> bool { true }
@@ -60,6 +64,8 @@ impl Default for VoiceConfig {
             stt_engine: default_stt(),
             stt_model: default_stt_model(),
             tts_voice: default_tts(),
+            onnx_runtime: String::new(),
+            vad_model: String::new(),
             stt_command: String::new(),
             tts_command: String::new(),
             http_bind: default_http_bind(),
@@ -324,6 +330,8 @@ mod tests {
     fn parses_satellite_config() {
         let config = VoiceConfig::from_toml(r#"
 ha_first = true
+onnx_runtime = "runtime.dll"
+vad_model = "silero.onnx"
 [[satellites]]
 name = "Living room"
 host = "192.0.2.10"
@@ -331,6 +339,9 @@ room = "living_room"
 "#).unwrap();
         assert_eq!(config.satellites.len(), 1);
         assert_eq!(config.satellites[0].port, 6053);
+        assert_eq!(config.onnx_runtime, "runtime.dll");
+        assert_eq!(config.vad_model, "silero.onnx");
+        assert_eq!(config.http_bind, "0.0.0.0:8765");
         assert_eq!(config.ack_phrases, vec!["Okay", "Roger that", "Done"]);
     }
 

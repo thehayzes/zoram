@@ -41,14 +41,13 @@ endpointing, transcription, routing and synthesis stages. Its Home Assistant
 router explicitly selects the built-in local agent and only falls back when HA
 returns `no_intent_match`; other HA errors are not retried as actions. These
 stages are tested with mock engines and a mock HA server. An isolated session
-connects them to ESPHome audio and FLAC playback in fake-satellite tests, but
-is not yet started by the application or connected to its LLM agent.
+connects them to ESPHome audio and FLAC playback in fake-satellite tests.
 
 The feature-gated host supervisor runs a separate reconnecting session per
 satellite and owns the shared clip server. Its engine factory recreates
 per-stream VAD and router state on reconnect; callers must share resident
 STT/TTS handles themselves. Fake-device tests cover reconnect, independent
-failures, and shutdown. It is not enabled in the application.
+failures, and shutdown. The default application build does not enable it.
 
 An opt-in `voice_engine::tests::real_models_process_bundled_speech_and_generate_audio`
 test runs Silero VAD, Whisper tiny.en, and Piper lessac-low on CPU using public
@@ -62,28 +61,37 @@ pointers when loading invalid models. File-existence checks do not make
 arbitrary models safe, so production model loading remains disabled.
 
 The experimental `voice-onnx` feature provides CPU Silero VAD, Parakeet STT
-and English Piper TTS using ONNX Runtime. Runtime and model files are not
-packaged and the application does not start these engines. The ignored
+and English Piper TTS using ONNX Runtime. When enabled in the core build, the
+agent starts the host using configured runtime and model paths. Runtime and
+model files are not packaged in default application releases. The ignored
 `voice_onnx::tests::real_models_recognize_and_synthesize_speech` test requires
 `ZORAM_ONNX_RUNTIME` to name an ONNX Runtime 1.24 or newer library and
 `ZORAM_VOICE_TEST_DIR` to contain `silero_vad_v4.onnx`, a `parakeet` model
 directory, `en_US-ljspeech-medium.onnx` and its JSON configuration, and
 `jfk.wav`. The ignored `voice::session::tests::fake_satellite_processes_real_speech_models`
 test uses the same fixtures to exercise simulated satellite audio and playback.
-Neither test verifies a running application or real hardware.
+The ignored `agent::tests::real_voice_host_routes_satellite_audio_through_home_assistant`
+test also exercises the agent host with real models and simulated services.
+None of these tests verifies real hardware.
+In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
+model directory, and English Piper `.onnx` voice in voice settings. The Piper
+voice must have its `.onnx.json` configuration beside it. External STT/TTS
+commands are not used by this engine.
 
 An isolated voice LLM router can use a short prompt, a 128-token output cap,
 per-satellite conversation history and a lexical shortlist of tool schemas. It
 honors the same tool approval prompts as chat. Schemas for shortlisted tools
-are loaded from a persistent index; the router is not yet attached to the
-running voice host.
+are loaded from a persistent index; the experimental ONNX host attaches the
+router and shares the application's approval queue.
 
 For media-player playback, the feature-gated clip server converts Piper's WAV
 output to FLAC with the pure-Rust `flacenc` encoder and serves bounded,
 short-lived clips at unguessable URLs. The isolated session sends the URL using
 ESPHome TTS events, but the live host does not yet start that session. Clip
 delivery is HTTP: use a trusted network, since anyone who obtains a URL before
-it expires can fetch that audio.
+it expires can fetch that audio. The default audio server binds all interfaces
+so remote satellites can reach it; restrict access with your firewall or set
+`http_bind` to a trusted LAN interface.
 
 Home Assistant tokens and satellite encryption keys are kept outside `voice.toml`:
 desktop uses the OS credential store, and Android encrypts app-private files with
