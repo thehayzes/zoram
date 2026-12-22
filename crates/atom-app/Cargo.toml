@@ -36,3 +36,12 @@ assets = [
     # Starts ATom in the tray at login.
     ["../../packaging/linux/atom.desktop", "etc/xdg/autostart/atom.desktop", "644"],
 ]
+
+[package.metadata.deb.variants.voice]
+name = "atom"
+merge-assets.append = [
+    ["target/release/voice-runtime/libonnxruntime.so", "usr/lib/atom/libonnxruntime.so", "644"],
+    ["target/release/voice-runtime/libonnxruntime_providers_shared.so", "usr/lib/atom/libonnxruntime_providers_shared.so", "644"],
+    ["target/release/voice-runtime/LICENSE", "usr/share/doc/atom/onnxruntime-LICENSE", "644"],
+    ["target/release/voice-runtime/ThirdPartyNotices.txt", "usr/share/doc/atom/onnxruntime-ThirdPartyNotices.txt", "644"],
+]

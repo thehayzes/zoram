@@ -23,6 +23,29 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - run: cargo test -p atom-core --features voice-onnx --locked
+      - name: Verify Windows voice installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p atom-app --features atom-core/voice-onnx
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\packaging\windows\voice-runtime.ps1
+          $env:ZORAM_ONNX_RUNTIME = (Resolve-Path 'target\release\onnxruntime.dll').Path
+          cargo test --locked -p atom-core --features voice-onnx bundled_runtime_loads -- --ignored --test-threads=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          iscc /DVoiceRuntime=1 /DAppVersion=0.0.0 packaging\windows\atom.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify Linux voice package
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --locked --release -p atom-app --features atom-core/voice-onnx
+          bash packaging/linux/voice-runtime.sh
+          ZORAM_ONNX_RUNTIME="$PWD/target/release/voice-runtime/libonnxruntime.so" \
+            cargo test --locked -p atom-core --features voice-onnx bundled_runtime_loads -- --ignored --test-threads=1
+          cargo install cargo-deb --locked
+          cargo deb -p atom-app --variant voice --no-build --output "$RUNNER_TEMP/voice-ci.deb"
+          dpkg-deb -c "$RUNNER_TEMP/voice-ci.deb" | grep -F './usr/lib/atom/libonnxruntime.so'
+          dpkg-deb -c "$RUNNER_TEMP/voice-ci.deb" | grep -F './usr/share/doc/atom/onnxruntime-LICENSE'
 
   android:
     runs-on: ubuntu-latest

@@ -25,6 +25,12 @@ Name: "autostart"; Description: "Start Zoram automatically when I sign in"; Flag
 
 [Files]
 Source: "..\..\target\release\atom.exe"; DestDir: "{app}"; Flags: ignoreversion
+#ifdef VoiceRuntime
+Source: "..\..\target\release\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\release\onnxruntime_providers_shared.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\release\onnxruntime-LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\target\release\onnxruntime-ThirdPartyNotices.txt"; DestDir: "{app}"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{group}\Zoram"; Filename: "{app}\atom.exe"; Parameters: "--show"

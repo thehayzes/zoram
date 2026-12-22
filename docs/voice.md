@@ -87,6 +87,14 @@ build. The button is disabled in builds without `voice-onnx`.
 Android's opt-in native build (`ZORAM_VOICE_ONNX=1`) packages the official
 ONNX Runtime library for arm64 and x86_64, and uses it when no runtime path is
 specified. Default release builds do not yet enable this option.
+For experimental desktop packages, first build `atom-app` with
+`--features atom-core/voice-onnx`. Windows can then run
+`packaging\windows\voice-runtime.ps1` and compile the installer with
+`/DVoiceRuntime=1`. Linux can run `bash packaging/linux/voice-runtime.sh`
+and package with `cargo deb -p atom-app --variant voice --no-build`. These scripts
+verify the official runtime archive before extracting it. The runtime defaults
+to the bundled location when its setting is blank. These packaging options
+are not enabled in the release workflow.
 Use a compatible [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.24.2)
 library for the target platform. Tested model sources are
 [Silero v4](https://github.com/snakers4/silero-vad/tree/v4.0/files),

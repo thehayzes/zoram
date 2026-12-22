@@ -386,6 +386,15 @@ mod tests {
         .is_err());
     }
 
+    #[test]
+    #[ignore = "requires ZORAM_ONNX_RUNTIME to name a packaged runtime"]
+    fn bundled_runtime_loads() -> Result<()> {
+        let path = PathBuf::from(
+            std::env::var("ZORAM_ONNX_RUNTIME").context("ZORAM_ONNX_RUNTIME is required")?,
+        );
+        initialize_runtime(&path)
+    }
+
     #[tokio::test]
     #[ignore = "requires ONNX Runtime and real speech model fixtures"]
     async fn real_models_recognize_and_synthesize_speech() -> Result<()> {
