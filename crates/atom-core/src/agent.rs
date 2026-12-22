@@ -196,6 +196,7 @@ async fn run_onnx_voice(
     initialize_runtime(std::path::Path::new(&config.onnx_runtime))?;
     let stt = OnnxStt::load(config.stt_model.clone().into()).await?;
     let tts = OnnxTts::load(config.tts_voice.clone().into()).await?;
+    emitter.emit(Event::VoiceStatus { name: "Voice".into(), status: "Speech models ready".into() });
     let status = emitter.clone();
     let vad_path = std::path::PathBuf::from(&config.vad_model);
     let ha_first = config.ha_first;
@@ -916,11 +917,17 @@ mod tests {
             ..Default::default()
         };
         let (context, _) = tokio::sync::watch::channel((Config::default(), Arc::new(Tools::default())));
-        let (events, _) = mpsc::channel();
+        let (events, receiver) = mpsc::channel();
         let emitter = Emitter { events, wake: Arc::new(|| {}) };
         let host = tokio::spawn(run_onnx_voice(config, reqwest::Client::new(), context, Arc::default(), emitter));
         tokio::time::timeout(std::time::Duration::from_secs(60), fake).await.unwrap().unwrap();
         ha_task.await.unwrap();
+        let statuses: Vec<_> = receiver.try_iter().filter_map(|event| match event {
+            Event::VoiceStatus { name, status } => Some((name, status)),
+            _ => None,
+        }).collect();
+        assert!(statuses.iter().any(|(name, status)| name == "Voice" && status == "Speech models ready"));
+        assert!(statuses.iter().any(|(name, status)| name == "test" && status == "Connected"));
         host.abort();
         let _ = host.await;
     }

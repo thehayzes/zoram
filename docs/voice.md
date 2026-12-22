@@ -77,6 +77,9 @@ In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS
 commands are not used by this engine.
+Build the desktop opt-in with `cargo build -p atom-app --features atom-core/voice-onnx`.
+With the test fixtures configured above, run
+`cargo test -p atom-core --features voice-onnx real_ -- --ignored --test-threads=1`.
 
 An isolated voice LLM router can use a short prompt, a 128-token output cap,
 per-satellite conversation history and a lexical shortlist of tool schemas. It
