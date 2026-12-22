@@ -118,6 +118,7 @@ category = "Google Workspace"
 transport = "remote"
 auth = "oauth"
 url = "https://gmailmcp.googleapis.com/mcp/v1"
+scopes = ["https://www.googleapis.com/auth/gmail.modify", "https://www.googleapis.com/auth/gmail.compose"]
 android_unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
 icon = "google"
 
@@ -128,6 +129,7 @@ category = "Google Workspace"
 transport = "remote"
 auth = "oauth"
 url = "https://drivemcp.googleapis.com/mcp/v1"
+scopes = ["https://www.googleapis.com/auth/drive"]
 android_unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
 icon = "google"
 
@@ -138,6 +140,7 @@ category = "Google Workspace"
 transport = "remote"
 auth = "oauth"
 url = "https://calendarmcp.googleapis.com/mcp/v1"
+scopes = ["https://www.googleapis.com/auth/calendar"]
 android_unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
 icon = "google"
 
@@ -148,6 +151,7 @@ category = "Google Workspace"
 transport = "remote"
 auth = "oauth"
 url = "https://docsmcp.googleapis.com/mcp/v1self"
+scopes = ["https://www.googleapis.com/auth/drive.readonly", "https://www.googleapis.com/auth/drive.file", "https://www.googleapis.com/auth/documents.readonly", "https://www.googleapis.com/auth/documents"]
 android_unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
 icon = "google"
 
@@ -158,6 +162,7 @@ category = "Google Workspace"
 transport = "remote"
 auth = "oauth"
 url = "https://sheetsmcp.googleapis.com/mcp/v1"
+scopes = ["https://www.googleapis.com/auth/spreadsheets"]
 android_unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
 icon = "google"
 

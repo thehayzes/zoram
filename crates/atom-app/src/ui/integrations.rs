@@ -834,10 +834,6 @@ fn oauth_fields(url: &str) -> Fields {
     Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: String::new(), callback_port: String::new() }
 }
 
-fn google_fields(url: &str, scopes: &str) -> Fields {
-    Fields::OAuth { url: url.into(), client_id: String::new(), client_secret: String::new(), scopes: scopes.into(), callback_port: String::new() }
-}
-
 fn craft_fields(app: &str) -> Fields {
     let executable = format!("{}-cli{}", app.to_lowercase(), if cfg!(windows) { ".exe" } else { "" });
     let mut candidates = Vec::new();
@@ -860,6 +856,20 @@ fn catalog(bundled: &atom_core::catalog::Catalog) -> Result<Vec<(&'static str, &
         .and_then(|server| server.url.as_deref())
         .filter(|url| !url.is_empty())
         .ok_or_else(|| format!("Bundled integration {id} has no endpoint."));
+    let google_fields = |id: &str| -> Result<Fields, String> {
+        let server = bundled.servers.iter().find(|server| server.id == id)
+            .ok_or_else(|| format!("Bundled integration {id} is missing."))?;
+        if server.scopes.is_empty() {
+            return Err(format!("Bundled integration {id} has no OAuth scopes."));
+        }
+        Ok(Fields::OAuth {
+            url: url(id)?.into(),
+            client_id: String::new(),
+            client_secret: String::new(),
+            scopes: server.scopes.join(" "),
+            callback_port: String::new(),
+        })
+    };
     Ok(vec![
         ("Home Assistant", "Enter your Home Assistant address, then sign in to Home Assistant in your browser.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
         ("GitHub", "Sign in to GitHub in your browser and approve access. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: url("github")?.into(), token: String::new() }),
@@ -870,11 +880,11 @@ fn catalog(bundled: &atom_core::catalog::Catalog) -> Result<Vec<(&'static str, &
         ("Atlassian", "Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields(url("atlassian")?)),
         ("Figma", "Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields(url("figma")?)),
         ("Slack", "Slack requires a registered Zoram app and workspace approval.", oauth_fields(url("slack")?)),
-        ("Google Drive", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-drive")?, "https://www.googleapis.com/auth/drive")),
-        ("Google Docs", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your documents. The compatible endpoint provides a limited toolset. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-docs")?, "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents")),
-        ("Google Sheets", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-sheets")?, "https://www.googleapis.com/auth/spreadsheets")),
-        ("Gmail", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-gmail")?, "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
-        ("Google Calendar", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-calendar")?, "https://www.googleapis.com/auth/calendar")),
+        ("Google Drive", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("google-drive")?),
+        ("Google Docs", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your documents. The compatible endpoint provides a limited toolset. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("google-docs")?),
+        ("Google Sheets", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("google-sheets")?),
+        ("Gmail", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("google-gmail")?),
+        ("Google Calendar", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("google-calendar")?),
         ("Microsoft 365 Work IQ", "Microsoft's Work IQ connects to Microsoft 365, including Word, Excel, PowerPoint, Outlook and Teams; available tools depend on your tenant and preview access. Requires Node.js, a Microsoft work account, eligible licensing/billing and tenant administrator consent. Review Microsoft's terms, then run `npx -y @microsoft/workiq@1.0.1 accept-eula` and `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting. Linux may also require WebKitGTK 4.1. Sign-in from Zoram has not been verified. See https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/cli", Fields::Stdio { command_line: "npx -y @microsoft/workiq@1.0.1 mcp".into(), env_text: String::new() }),
         ("Microsoft Learn", "Search Microsoft's official documentation without an account.", Fields::Http { url: url("microsoft-learn")?.into(), token: String::new() }),
         ("Cloudflare Docs", "Search Cloudflare's official documentation without an account.", Fields::Http { url: url("cloudflare-docs")?.into(), token: String::new() }),
@@ -1225,6 +1235,10 @@ mod tests {
         let entries = catalog(&bundled).unwrap();
         let (_, _, fields) = entries.iter().find(|(name, _, _)| *name == "Linear").unwrap();
         assert!(matches!(fields, Fields::OAuth { url, .. } if url == "https://example.test/mcp"));
+        bundled.servers.iter_mut().find(|server| server.id == "google-docs").unwrap().scopes = vec!["scope-one".into(), "scope-two".into()];
+        let entries = catalog(&bundled).unwrap();
+        let (_, _, fields) = entries.iter().find(|(name, _, _)| *name == "Google Docs").unwrap();
+        assert!(matches!(fields, Fields::OAuth { scopes, .. } if scopes == "scope-one scope-two"));
         bundled.servers.retain(|server| server.id != "linear");
         assert!(catalog(&bundled).err().unwrap().contains("linear"));
     }
