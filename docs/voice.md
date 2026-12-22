@@ -77,6 +77,15 @@ In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS
 commands are not used by this engine.
+Use a compatible [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.24.2)
+library for the target platform. Tested model sources are
+[Silero v4](https://github.com/snakers4/silero-vad/tree/v4.0/files),
+[Parakeet int8](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx),
+and [Piper LJSpeech medium](https://huggingface.co/rhasspy/piper-voices/tree/main/en/en_US/ljspeech/medium).
+The Parakeet directory needs `encoder-model.int8.onnx`,
+`decoder_joint-model.int8.onnx`, `nemo128.onnx`, and `vocab.txt`.
+Parakeet's model card lists CC BY 4.0; check each model's license before
+redistribution.
 Build the desktop opt-in with `cargo build -p atom-app --features atom-core/voice-onnx`.
 With the test fixtures configured above, run
 `cargo test -p atom-core --features voice-onnx real_ -- --ignored --test-threads=1`.
