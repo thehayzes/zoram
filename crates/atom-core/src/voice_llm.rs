@@ -33,7 +33,9 @@ impl<A: VoiceApproval> VoiceLlmRouter<A> {
         if transcript.trim().is_empty() || transcript.len() > 8192 {
             bail!("voice transcript is empty or too large");
         }
-        let specs = self.tools.voice_specs(transcript);
+        let specs = self.tools.voice_specs(transcript)
+            .map_err(anyhow::Error::msg)
+            .context("loading voice tool schemas")?;
         let allowed: HashSet<_> = specs.iter().filter_map(|spec| spec["function"]["name"].as_str())
             .map(str::to_owned).collect();
         let mut messages = vec![Message::new(Role::System, VOICE_PROMPT)];

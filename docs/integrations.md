@@ -42,6 +42,9 @@ adds a bundled curated catalog and official MCP Registry search.
   already executed cannot be undone. Changes are coalesced and refreshes are
   rate-limited. Scoped tool-change subscriptions are used when required by the
   negotiated MCP protocol.
+- A local index stores short tool descriptions and schema hashes separately from
+  full schemas. The voice router loads only shortlisted schemas; chat still sees
+  full descriptions. Cached entries alone do not create callable tool routes.
 - `docs/integrations.md` records the authorization discovery and registration order
   rather than assuming provider-specific behavior.
 
@@ -85,6 +88,4 @@ are supported where available, with pre-registration as an additional fallback.
 - Search the official Registry at `https://registry.modelcontextprotocol.io/v0.1/servers`.
 - Keep Registry data and bundled fallback separate.
 
-Later milestones extend the existing OAuth and keychain flows with metadata-driven
-discovery, registration fallbacks, API-key and stdio fallbacks, local tool indexing,
-and the tray/CLI surfaces.
+Later milestones extend provider registration fallbacks and the tray/CLI surfaces.

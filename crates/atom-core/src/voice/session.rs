@@ -386,6 +386,76 @@ mod tests {
         expect_event(stream, 3).await;
     }
 
+    #[cfg(feature = "voice-onnx")]
+    #[tokio::test]
+    #[ignore = "requires ONNX Runtime and real speech model fixtures"]
+    async fn fake_satellite_processes_real_speech_models() -> Result<()> {
+        use crate::voice_onnx::{initialize_runtime, OnnxStt, OnnxTts, OnnxVad};
+        use std::{io::Cursor, path::PathBuf};
+
+        struct Reply;
+        #[async_trait::async_trait]
+        impl Router for Reply {
+            async fn route(&mut self, transcript: &str) -> Result<String> {
+                assert!(transcript.to_lowercase().contains("fellow americans"), "{transcript}");
+                Ok("Hello, world.".into())
+            }
+        }
+
+        let root = PathBuf::from(std::env::var("ZORAM_VOICE_TEST_DIR")?);
+        initialize_runtime(&PathBuf::from(std::env::var("ZORAM_ONNX_RUNTIME")?))?;
+        let mut vad = OnnxVad::load(root.join("silero_vad_v4.onnx")).await?;
+        let mut stt = OnnxStt::load(root.join("parakeet")).await?;
+        let mut tts = OnnxTts::load(root.join("en_US-ljspeech-medium.onnx")).await?;
+        let reader = hound::WavReader::open(root.join("jfk.wav"))?;
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        let samples = reader.into_samples::<i16>().collect::<std::result::Result<Vec<_>, _>>()?;
+        let clip_server = super::super::ClipServer::bind("127.0.0.1:0").await?;
+        let address = clip_server.local_addr()?;
+        let clips = clip_server.store();
+        let clip_task = tokio::spawn(clip_server.serve());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let fake = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            receive(&mut stream, HELLO_REQUEST).await;
+            stream.write_all(&encode_frame(2, &[8, 1, 16, 10])).await.unwrap();
+            receive(&mut stream, SUBSCRIBE).await;
+            start(&mut stream).await;
+            for chunk in samples.chunks(512) {
+                let data = chunk.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                send(&mut stream, AUDIO, Audio { data, end: false }).await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            send(&mut stream, AUDIO, Audio { data: vec![0; 1024], end: true }).await;
+            let url = loop {
+                let event = Event::decode(receive(&mut stream, EVENT).await.as_slice()).unwrap();
+                assert_ne!(event.event_type, 0, "voice pipeline reported an error");
+                if event.event_type == 8 {
+                    break event.data.into_iter().find(|item| item.name == "url").unwrap().value;
+                }
+            };
+            let data = reqwest::get(url).await.unwrap().bytes().await.unwrap();
+            let mut flac = claxon::FlacReader::new(Cursor::new(data)).unwrap();
+            assert!(flac.samples().any(|sample| sample.unwrap() != 0));
+            expect_event(&mut stream, 2).await;
+            stream.write_all(&encode_frame(5, &[])).await.unwrap();
+            receive(&mut stream, 6).await;
+        });
+        let satellite = crate::voice_config::SatelliteConfig {
+            name: "test".into(), host: "127.0.0.1".into(), port,
+            noise_psk: None, room: String::new(),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(60),
+            run_satellite_session(&satellite, address, &clips, &mut vad, &mut stt, &mut Reply, &mut tts),
+        ).await.context("real-model satellite session timed out")?;
+        fake.await?;
+        clip_task.abort();
+        let _ = clip_task.await;
+        result
+    }
+
     #[tokio::test]
     async fn fake_satellite_processes_audio_and_fetches_flac() {
         let clip_server = super::super::ClipServer::bind("127.0.0.1:0").await.unwrap();

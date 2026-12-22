@@ -3,34 +3,33 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 mod capture;
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 mod clips;
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 mod host;
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 mod pipeline;
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 mod session;
 mod router;
 pub use capture::{CaptureResult, UtteranceCapture};
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 pub use clips::{ClipServer, ClipStore};
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 pub use host::{run_with_engines, VoiceStages};
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 pub use pipeline::{run_utterance, AudioInput, PipelineEvent};
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 pub use session::run_satellite_session;
 pub use router::HomeAssistantRouter;
 
 pub const HELLO_REQUEST: u32 = 1;
 
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 use {
     axum as _,
     hound as _,
     rubato as _,
-    sherpa_rs as _,
 };
 
 #[async_trait::async_trait]
@@ -53,7 +52,7 @@ pub trait Router: Send + Sync {
     async fn route(&mut self, transcript: &str) -> Result<String>;
 }
 
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 pub fn wav_bytes(sample_rate: u32, samples: &[i16]) -> Result<Vec<u8>> {
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
@@ -71,7 +70,7 @@ pub fn wav_bytes(sample_rate: u32, samples: &[i16]) -> Result<Vec<u8>> {
     Ok(cursor.into_inner())
 }
 
-#[cfg(feature = "voice")]
+#[cfg(feature = "voice-pipeline")]
 pub async fn serve_tts(bind: &str) -> Result<()> {
     use axum::{routing::get, Router};
 

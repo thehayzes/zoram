@@ -1,12 +1,19 @@
 //! Connects integrations and exposes their tools to the model.
 
+mod cache;
+
 use crate::integrations::{Integration, IntegrationStatus, Kind, State};
+use cache::{IndexEntry, SchemaCache};
 use futures_util::future::join_all;
 use futures_util::{FutureExt, TryFutureExt};
 use rmcp::service::{RoleClient, RunningService};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, OnceLock,
+};
 use std::time::Duration;
 
 #[cfg(not(target_os = "android"))]
@@ -23,13 +30,52 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RESULT_CHARS: usize = 8_000;
 const MAX_TOOL_NAME: usize = 64;
 
+type IntegrationStates = HashMap<uuid::Uuid, Arc<AtomicBool>>;
+static CONNECTION_STATES: OnceLock<Mutex<HashMap<usize, IntegrationStates>>> = OnceLock::new();
+
+fn connection_state_registry() -> &'static Mutex<HashMap<usize, IntegrationStates>> {
+    CONNECTION_STATES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn new_connection_states(handler: &McpHandler, integration_ids: &HashSet<uuid::Uuid>) -> IntegrationStates {
+    // Liveness is per agent connection; the on-disk index is shared cache data, not an authority.
+    let active_states: IntegrationStates = integration_ids.iter()
+        .map(|id| (*id, Arc::new(AtomicBool::new(true))))
+        .collect();
+    if let Some(changes) = &handler.tool_changes {
+        let owner = Arc::as_ptr(changes) as usize;
+        let mut connections = connection_state_registry().lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(previous_states) = connections.insert(owner, active_states.clone()) {
+            for active in previous_states.values() {
+                active.store(false, Ordering::Release);
+            }
+        }
+    }
+    active_states
+}
+
 #[derive(Clone, Default)]
 struct McpHandler {
     tool_changes: Option<Arc<tokio::sync::Notify>>,
+    active: Option<Arc<AtomicBool>>,
+}
+
+impl McpHandler {
+    fn for_integration(mut self, active: Arc<AtomicBool>) -> Self {
+        self.active = Some(active);
+        self
+    }
+
+    fn invalidate_tools(&self) {
+        if let Some(active) = &self.active {
+            active.store(false, Ordering::Release);
+        }
+    }
 }
 
 impl rmcp::ClientHandler for McpHandler {
     async fn on_tool_list_changed(&self, _context: rmcp::service::NotificationContext<RoleClient>) {
+        self.invalidate_tools();
         if let Some(changes) = &self.tool_changes {
             changes.notify_one();
         }
@@ -70,8 +116,9 @@ impl Drop for McpConnection {
 }
 
 impl McpConnection {
-    async fn new(service: McpService, changes: Option<Arc<tokio::sync::Notify>>) -> Result<Self, String> {
+    async fn new(service: McpService, handler: McpHandler) -> Result<Self, String> {
         use rmcp::model::{ProtocolVersion, ServerNotification, SubscriptionFilter};
+        let changes = handler.tool_changes.clone();
         let subscribe = service.peer_info().is_some_and(|info| {
             info.protocol_version >= ProtocolVersion::V_2026_07_28
                 && info.capabilities.tools.as_ref().is_some_and(|tools| tools.list_changed == Some(true))
@@ -82,18 +129,24 @@ impl McpConnection {
             if subscription.acknowledged().tools_list_changed != Some(true) {
                 return Err("MCP server did not accept tool change notifications".into());
             }
+            let handler = handler.clone();
             Some(tokio::spawn(async move {
                 loop {
                     match subscription.next().await {
-                        Ok(Some(ServerNotification::ToolListChangedNotification(_))) => changes.notify_one(),
+                        Ok(Some(ServerNotification::ToolListChangedNotification(_))) => {
+                            handler.invalidate_tools();
+                            changes.notify_one();
+                        }
                         Ok(Some(_)) => {}
                         Ok(None) => {
                             tracing::warn!("MCP tool change subscription ended");
+                            handler.invalidate_tools();
                             changes.notify_one();
                             break;
                         }
                         Err(_) => {
                             tracing::warn!("MCP tool change subscription failed; reconnecting");
+                            handler.invalidate_tools();
                             changes.notify_one();
                             break;
                         }
@@ -144,32 +197,132 @@ struct Route {
     ask: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolIndexEntry {
+    pub name: String,
+    pub description: String,
+    pub schema_hash: String,
+}
+
+struct ToolDetails {
+    integration_id: uuid::Uuid,
+    description: String,
+    schema: SchemaRef,
+}
+
+enum SchemaRef {
+    Cached { integration_id: uuid::Uuid, hash: String },
+}
+
+impl SchemaRef {
+    fn load(&self, cache: &SchemaCache) -> Result<Value, String> {
+        match self {
+            Self::Cached { integration_id, hash } =>
+                cache.load_schema(*integration_id, hash).map_err(|error| format!("{error:#}")),
+        }
+    }
+}
+
 /// Every tool available to the model, with the connections that serve them.
-#[derive(Default)]
 pub struct Tools {
-    specs: Vec<Value>,
+    index: Vec<ToolIndexEntry>,
+    details: HashMap<String, ToolDetails>,
     routes: HashMap<String, Route>,
+    schema_cache: Arc<SchemaCache>,
+    pending_cache_index: HashMap<uuid::Uuid, Vec<IndexEntry>>,
+    active_states: HashMap<uuid::Uuid, Arc<AtomicBool>>,
+}
+
+impl Default for Tools {
+    fn default() -> Self {
+        Self::with_schema_cache(SchemaCache::system())
+    }
 }
 
 impl Tools {
+    fn with_schema_cache(schema_cache: SchemaCache) -> Self {
+        Self {
+            index: Vec::new(),
+            details: HashMap::new(),
+            routes: HashMap::new(),
+            schema_cache: Arc::new(schema_cache),
+            pending_cache_index: HashMap::new(),
+            active_states: HashMap::new(),
+        }
+    }
+
+    fn integration_is_active(&self, integration_id: uuid::Uuid) -> bool {
+        self.active_states.get(&integration_id)
+            .is_some_and(|active| active.load(Ordering::Acquire))
+    }
+
+    /// Compact local index used to select tools before including schemas in requests.
+    pub fn tool_index(&self) -> &[ToolIndexEntry] {
+        &self.index
+    }
+
     /// Tool definitions in the OpenAI `tools` format.
     pub fn specs(&self) -> Vec<Value> {
-        self.specs.clone()
+        let mut active_integrations = HashMap::new();
+        self.index.iter().filter_map(|entry| {
+            let details = self.details.get(&entry.name)?;
+            if !*active_integrations.entry(details.integration_id)
+                .or_insert_with(|| self.integration_is_active(details.integration_id))
+            {
+                return None;
+            }
+            let schema = match details.schema.load(&self.schema_cache) {
+                Ok(schema) => schema,
+                Err(error) => {
+                    tracing::warn!(tool = %entry.name, %error, "could not load cached tool schema");
+                    return None;
+                }
+            };
+            Some(json!({
+                "type": "function",
+                "function": {
+                    "name": entry.name,
+                    "description": details.description,
+                    "parameters": schema,
+                },
+            }))
+        }).collect()
     }
 
     /// Selects a small lexical shortlist for a spoken request.
-    pub fn voice_specs(&self, transcript: &str) -> Vec<Value> {
+    pub fn voice_specs(&self, transcript: &str) -> Result<Vec<Value>, String> {
         let query = voice_terms(transcript);
-        let mut matches: Vec<_> = self.specs.iter().enumerate().filter_map(|(index, spec)| {
-            let function = &spec["function"];
-            let name = function["name"].as_str().unwrap_or_default();
-            let description = function["description"].as_str().unwrap_or_default();
-            let terms = voice_terms(&format!("{name} {description}"));
+        let mut active_integrations = HashMap::new();
+        let mut matches: Vec<_> = self.index.iter().enumerate().filter_map(|(position, entry)| {
+            let details = self.details.get(&entry.name)?;
+            if !*active_integrations.entry(details.integration_id)
+                .or_insert_with(|| self.integration_is_active(details.integration_id))
+            {
+                return None;
+            }
+            let terms = voice_terms(&format!("{} {}", entry.name, entry.description));
             let score = query.intersection(&terms).count();
-            (score > 0).then_some((index, score, spec))
+            (score > 0).then_some((position, score))
         }).collect();
-        matches.sort_by_key(|(index, score, _)| (std::cmp::Reverse(*score), *index));
-        matches.into_iter().take(8).map(|(_, _, spec)| spec.clone()).collect()
+        matches.sort_by_key(|(position, score)| (std::cmp::Reverse(*score), *position));
+        matches.into_iter().take(8).map(|(position, _)| {
+            let entry = &self.index[position];
+            let details = self.details.get(&entry.name)
+                .ok_or_else(|| format!("tool details are missing for `{}`", entry.name))?;
+            if !self.integration_is_active(details.integration_id) {
+                return Err(format!("tool `{}` is no longer available", entry.name));
+            }
+            let schema = details.schema.load(&self.schema_cache)
+                .map_err(|error| format!("could not load schema for `{}`: {error}", entry.name))?;
+            Ok(json!({
+                "type": "function",
+                "function": {
+                    "name": entry.name,
+                    "description": entry.description,
+                    "parameters": schema,
+                },
+            }))
+        }).collect()
     }
 
     pub fn display_name(&self, exposed: &str) -> String {
@@ -179,6 +332,10 @@ impl Tools {
     /// If this call needs the user's permission, a description of what it would do.
     pub fn approval_prompt(&self, exposed: &str, arguments: &str) -> Option<String> {
         let route = self.routes.get(exposed).filter(|r| r.ask)?;
+        let details = self.details.get(exposed)?;
+        if !self.integration_is_active(details.integration_id) {
+            return None;
+        }
         match route.backend.as_ref() {
             #[cfg(not(target_os = "android"))]
             Backend::Computer(_) if Computer::needs_approval(&route.tool) => {
@@ -199,6 +356,16 @@ impl Tools {
         let Some(route) = self.routes.get(exposed) else {
             return Output::text(format!("Error: unknown tool `{exposed}`"));
         };
+        let Some(details) = self.details.get(exposed) else {
+            return Output::text("Error: tool schema is unavailable");
+        };
+        if !self.integration_is_active(details.integration_id) {
+            return Output::text(format!("Error: tool `{exposed}` is no longer available"));
+        }
+        if let Err(error) = details.schema.load(&self.schema_cache) {
+            tracing::warn!(tool = %exposed, %error, "refusing tool call without a valid cached schema");
+            return Output::text("Error: tool schema is unavailable");
+        }
         let arguments = match serde_json::from_str::<Value>(arguments) {
             Ok(Value::Object(map)) => map,
             Ok(Value::Null) => Default::default(),
@@ -257,13 +424,24 @@ pub(crate) async fn connect_with_changes(
     integrations: &[Integration],
     tool_changes: Arc<tokio::sync::Notify>,
 ) -> (Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>) {
-    connect_with_notes(integrations, crate::memory::Notes::default_dir(), McpHandler { tool_changes: Some(tool_changes) }).await
+    connect_with_notes(
+        integrations,
+        crate::memory::Notes::default_dir(),
+        McpHandler { tool_changes: Some(tool_changes), ..McpHandler::default() },
+    ).await
 }
 
 async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std::path::PathBuf>, handler: McpHandler) -> (Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>) {
     crate::oauth::ensure_tls_provider();
+    let schema_cache = Arc::new(SchemaCache::system());
+    let builtin_id = builtin_tools_id(&handler);
+    let current_ids: HashSet<_> = integrations.iter().map(|integration| integration.id)
+        .chain(std::iter::once(builtin_id)).collect();
+    let active_states = new_connection_states(&handler, &current_ids);
+
     let attempts = join_all(integrations.iter().map(|integration| {
-        let handler = handler.clone();
+        let active = active_states[&integration.id].clone();
+        let handler = handler.clone().for_integration(active);
         async move {
             if !integration.enabled {
                 return (State::Disabled, None, None);
@@ -285,14 +463,16 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
     }))
     .await;
 
-    let mut tools = Tools::default();
+    let mut tools = Tools::with_schema_cache((*schema_cache).clone());
     let mut statuses = Vec::new();
     let mut challenges = HashMap::new();
     for (integration, (state, connected, challenge)) in integrations.iter().zip(attempts) {
         if let Some(challenge) = challenge {
             challenges.insert(integration.id, challenge);
         }
+        let status_index = statuses.len();
         statuses.push(IntegrationStatus { id: integration.id, state });
+        let mut cache_error = None;
         if let Some((backend, defs)) = connected {
             let backend = Arc::new(backend);
             let ask = matches!(integration.kind, Kind::Computer { confirm: true } | Kind::Browser { confirm: true });
@@ -301,7 +481,24 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
                     Backend::Mcp { destructive, .. } => integration.confirm_destructive && destructive.contains(&def.name),
                     _ => ask,
                 };
-                tools.add(&integration.name, backend.clone(), def, needs_approval);
+                if let Err(error) = tools.add(
+                    integration.id,
+                    active_states[&integration.id].clone(),
+                    &integration.name,
+                    backend.clone(),
+                    def,
+                    needs_approval,
+                ) {
+                    cache_error = Some(error);
+                    break;
+                }
+            }
+            if cache_error.is_none() {
+                cache_error = tools.persist_index(integration.id).err();
+            }
+            if let Some(error) = cache_error {
+                tools.discard_integration(integration.id);
+                statuses[status_index].state = State::Failed(format!("Could not safely cache integration tools: {error}"));
             }
         }
     }
@@ -309,14 +506,37 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
     if let Some(dir) = notes_dir {
         let backend = Arc::new(Backend::Notes(crate::memory::Notes::new(dir)));
         for def in notes::tools() {
-            tools.add("atom", backend.clone(), def, false);
+            if let Err(error) = tools.add(
+                builtin_id,
+                active_states[&builtin_id].clone(),
+                "atom",
+                backend.clone(),
+                def,
+                false,
+            ) {
+                tracing::warn!(%error, "could not cache built-in tool schema");
+                tools.discard_integration(builtin_id);
+                break;
+            }
+        }
+        if let Err(error) = tools.persist_index(builtin_id) {
+            tracing::warn!(%error, "could not persist built-in tool index");
+            tools.discard_integration(builtin_id);
         }
     }
     (tools, statuses, challenges)
 }
 
 impl Tools {
-    fn add(&mut self, integration: &str, backend: Arc<Backend>, def: ToolDef, ask: bool) {
+    fn add(
+        &mut self,
+        integration_id: uuid::Uuid,
+        active: Arc<AtomicBool>,
+        integration: &str,
+        backend: Arc<Backend>,
+        def: ToolDef,
+        ask: bool,
+    ) -> Result<(), String> {
         let base = truncate_name(&format!("{}__{}", sanitize(integration), sanitize(&def.name)));
         let mut name = base.clone();
         let mut n = 2;
@@ -325,12 +545,66 @@ impl Tools {
             name = format!("{}{suffix}", &base[..base.len().min(MAX_TOOL_NAME - suffix.len())]);
             n += 1;
         }
-        self.specs.push(json!({
-            "type": "function",
-            "function": { "name": name, "description": def.description, "parameters": def.schema },
-        }));
+        let description = one_line_description(&def.description);
+        let schema_hash = schema_hash(&def.schema);
+        self.schema_cache.store_schema(integration_id, &schema_hash, &def.schema)
+            .map_err(|error| format!("could not persist schema for `{name}`: {error:#}"))?;
+        let schema = SchemaRef::Cached { integration_id, hash: schema_hash.clone() };
+        self.pending_cache_index.entry(integration_id).or_default().push(IndexEntry {
+            name: name.clone(),
+            description: description.clone(),
+            schema_hash: schema_hash.clone(),
+        });
+        self.index.push(ToolIndexEntry { name: name.clone(), description, schema_hash });
+        self.details.insert(name.clone(), ToolDetails { integration_id, description: def.description, schema });
+        self.active_states.insert(integration_id, active);
         self.routes.insert(name, Route { backend, tool: def.name, integration: integration.into(), ask });
+        Ok(())
     }
+
+    fn persist_index(&mut self, integration_id: uuid::Uuid) -> Result<(), String> {
+        let entries = self.pending_cache_index.remove(&integration_id).unwrap_or_default();
+        self.schema_cache.publish_index(integration_id, entries)
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(())
+    }
+
+    fn discard_integration(&mut self, integration_id: uuid::Uuid) {
+        if let Some(active) = self.active_states.remove(&integration_id) {
+            active.store(false, Ordering::Release);
+        }
+        let names: HashSet<_> = self.details.iter()
+            .filter_map(|(name, details)| (details.integration_id == integration_id).then_some(name.clone()))
+            .collect();
+        self.index.retain(|entry| !names.contains(&entry.name));
+        self.details.retain(|name, _| !names.contains(name));
+        self.routes.retain(|name, _| !names.contains(name));
+        self.pending_cache_index.remove(&integration_id);
+    }
+}
+
+fn builtin_tools_id(handler: &McpHandler) -> uuid::Uuid {
+    if let Some(changes) = &handler.tool_changes {
+        uuid::Uuid::from_u128(Arc::as_ptr(changes) as usize as u128)
+    } else {
+        uuid::Uuid::new_v4()
+    }
+}
+
+fn one_line_description(description: &str) -> String {
+    let normalized = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_DESCRIPTION_CHARS: usize = 240;
+    if normalized.chars().count() > MAX_DESCRIPTION_CHARS {
+        format!("{}…", normalized.chars().take(MAX_DESCRIPTION_CHARS - 1).collect::<String>())
+    } else {
+        normalized
+    }
+}
+
+fn schema_hash(schema: &Value) -> String {
+    let serialized = serde_json::to_vec(schema).expect("serializing a JSON value cannot fail");
+    let digest = Sha256::digest(serialized);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn private_secrets(integration: &Integration) -> Vec<String> {
@@ -407,21 +681,21 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: M
             }
             let output = dir.to_str().ok_or("browser output directory is not valid UTF-8")?;
             let args = vec!["-y".into(), "@playwright/mcp@0.0.85".into(), "--output-dir".into(), output.into()];
-            let changes = handler.tool_changes.clone();
-            let client = McpConnection::new(mcp_stdio("npx", &args, &Default::default(), handler).await?, changes).await?;
+            let service = mcp_stdio("npx", &args, &Default::default(), handler.clone()).await?;
+            let client = McpConnection::new(service, handler).await?;
             let (defs, _) = list_mcp_tools(&client.service).await?;
             Ok((Backend::Browser { client: Arc::new(client), output_dir: dir }, defs))
         }
         #[cfg(not(target_os = "android"))]
         Kind::McpStdio { command, args, env } => {
-            let changes = handler.tool_changes.clone();
-            let client = McpConnection::new(mcp_stdio(command, args, env, handler).await?, changes).await?;
+            let service = mcp_stdio(command, args, env, handler.clone()).await?;
+            let client = McpConnection::new(service, handler).await?;
             let (defs, destructive) = list_mcp_tools(&client.service).await?;
             Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new(), destructive }, defs))
         }
         Kind::McpHttp { url, token } => {
-            let changes = handler.tool_changes.clone();
-            let client = McpConnection::new(mcp_http(url, token, handler, auto_oauth).await?, changes).await?;
+            let service = mcp_http(url, token, handler.clone(), auto_oauth).await?;
+            let client = McpConnection::new(service, handler).await?;
             let (mut defs, destructive) = list_mcp_tools(&client.service).await?;
             for def in &mut defs {
                 if redact(def.name.clone(), secrets) != def.name {
@@ -441,9 +715,8 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: M
                 client,
                 StreamableHttpClientTransportConfig::with_uri(url.trim().to_owned()),
             );
-            let changes = handler.tool_changes.clone();
-            let service = handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
-            let client = McpConnection::new(service, changes).await?;
+            let service = handler.clone().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
+            let client = McpConnection::new(service, handler).await?;
             let (defs, destructive) = list_mcp_tools(&client.service).await?;
             Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new(), destructive }, defs))
         }
@@ -692,20 +965,158 @@ mod tests {
         assert!(server.await.unwrap().to_ascii_lowercase().contains("\r\nauthorization: bearer test-key\r\n"));
     }
 
-    #[test]
-    fn voice_tool_shortlist_matches_request_without_unrelated_schemas() {
-        let tools = Tools {
-            specs: vec![
-                json!({"function":{"name":"home__turn_on","description":"Turn on a light"}}),
-                json!({"function":{"name":"mail__send","description":"Send an email"}}),
-                json!({"function":{"name":"home__list","description":"List lights"}}),
-            ],
-            routes: HashMap::new(),
-        };
-        let selected = tools.voice_specs("Please turn on the lights");
+    #[tokio::test]
+    async fn voice_index_is_persistent_and_loads_only_shortlisted_schemas() {
+        let root = cache_test_root();
+        let cache = SchemaCache::at(root.clone());
+        let home_id = uuid::Uuid::new_v4();
+        let mail_id = uuid::Uuid::new_v4();
+        let home_active = Arc::new(AtomicBool::new(true));
+        let mail_active = Arc::new(AtomicBool::new(true));
+        let mut tools = Tools::with_schema_cache(SchemaCache::at(root.clone()));
+        let backend = Arc::new(Backend::HomeAssistant(HomeAssistant::new("http://ha", "test")));
+        tools.add(home_id, home_active.clone(), "home", backend.clone(), ToolDef {
+            name: "turn_on".into(),
+            description: "Turn on\n a light".into(),
+            schema: json!({"type":"object","properties":{"entity":{"type":"string"}}}),
+        }, false).unwrap();
+        tools.add(mail_id, mail_active.clone(), "mail", backend.clone(), ToolDef {
+            name: "send".into(),
+            description: "Send an email".into(),
+            schema: json!({"type":"object","properties":{"to":{"type":"string"}}}),
+        }, false).unwrap();
+        tools.add(home_id, home_active, "home", backend, ToolDef {
+            name: "list".into(),
+            description: "List lights".into(),
+            schema: json!({"type":"object","properties":{"room":{"type":"string"}}}),
+        }, false).unwrap();
+        tools.persist_index(home_id).unwrap();
+        tools.persist_index(mail_id).unwrap();
+
+        let cached_home = cache.load_index(home_id).unwrap().unwrap().entries;
+        assert_eq!(cached_home.len(), 2);
+        assert_eq!(cached_home[0].description, "Turn on a light");
+        assert_eq!(cached_home[0].schema_hash.len(), 64);
+        assert!(matches!(tools.details["home__turn_on"].schema, SchemaRef::Cached { .. }));
+
+        let mail_hash = tools.tool_index().iter()
+            .find(|entry| entry.name == "mail__send").unwrap().schema_hash.clone();
+        std::fs::remove_file(root.join(mail_id.to_string()).join("schemas").join(format!("{mail_hash}.json"))).unwrap();
+
+        let selected = tools.voice_specs("Please turn on the lights").unwrap();
         let names: Vec<_> = selected.iter().map(|spec| spec["function"]["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["home__turn_on", "home__list"]);
-        assert!(tools.voice_specs("xyzzy").is_empty());
+        assert_eq!(selected[0]["function"]["description"], "Turn on a light");
+        assert_eq!(
+            selected[0]["function"]["parameters"],
+            json!({"type":"object","properties":{"entity":{"type":"string"}}}),
+        );
+        assert!(selected.iter().all(|spec| spec["function"]["name"] != "mail__send"));
+        assert_eq!(tools.specs()[0]["function"]["description"], "Turn on\n a light");
+        assert_eq!(tools.tool_index()[0].description, "Turn on a light");
+        assert_eq!(tools.tool_index()[0].schema_hash.len(), 64);
+        assert!(tools.voice_specs("xyzzy").unwrap().is_empty());
+
+        let turn_on_hash = tools.tool_index().iter()
+            .find(|entry| entry.name == "home__turn_on").unwrap().schema_hash.clone();
+        std::fs::remove_file(root.join(home_id.to_string()).join("schemas").join(format!("{turn_on_hash}.json"))).unwrap();
+        assert_eq!(tools.call("home__turn_on", "{}").await.text, "Error: tool schema is unavailable");
+
+        let disconnected = Tools::with_schema_cache(SchemaCache::at(root.clone()));
+        assert!(disconnected.voice_specs("turn on lights").unwrap().is_empty());
+        assert!(disconnected.specs().is_empty());
+        assert!(disconnected.call("home__turn_on", "{}").await.text.starts_with("Error: unknown tool"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn separate_agents_share_cached_schemas_without_revoking_each_other() {
+        let root = cache_test_root();
+        let id = uuid::Uuid::new_v4();
+        let make_tools = |schema: Value, name: &str, active: Arc<AtomicBool>| {
+            let schema_cache = SchemaCache::at(root.clone());
+            schema_cache.write_index(id, Vec::new()).unwrap();
+            let mut tools = Tools::with_schema_cache(schema_cache);
+            tools.add(
+                id,
+                active,
+                "home",
+                Arc::new(Backend::HomeAssistant(HomeAssistant::new("http://ha", "test"))),
+                ToolDef { name: name.into(), description: "Get status".into(), schema },
+                false,
+            ).unwrap();
+            tools.persist_index(id).unwrap();
+            tools
+        };
+        let original = make_tools(json!({"type":"object"}), "old_status", Arc::new(AtomicBool::new(true)));
+        let refreshed = make_tools(json!({"type":"object"}), "status", Arc::new(AtomicBool::new(true)));
+        assert_eq!(original.tool_index()[0].schema_hash, refreshed.tool_index()[0].schema_hash);
+        assert_eq!(
+            SchemaCache::at(root.clone()).load_index(id).unwrap().unwrap().entries[0].name,
+            "home__status",
+        );
+        let old_specs = original.voice_specs("get status").unwrap();
+        assert_eq!(old_specs[0]["function"]["name"], "home__old_status");
+        assert!(refreshed.call("home__old_status", "{}").await.text.starts_with("Error: unknown tool"));
+
+        let schema_changed = make_tools(
+            json!({"type":"object","required":["id"]}),
+            "status",
+            Arc::new(AtomicBool::new(true)),
+        );
+        assert_ne!(original.tool_index()[0].schema_hash, schema_changed.tool_index()[0].schema_hash);
+        assert_eq!(schema_changed.specs()[0]["function"]["parameters"]["required"][0], "id");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reconnect_revokes_only_its_own_agents_tool_state() {
+        let integration_id = uuid::Uuid::new_v4();
+        let first = McpHandler {
+            tool_changes: Some(Arc::new(tokio::sync::Notify::new())),
+            ..McpHandler::default()
+        };
+        let second = McpHandler {
+            tool_changes: Some(Arc::new(tokio::sync::Notify::new())),
+            ..McpHandler::default()
+        };
+        let ids = HashSet::from([integration_id]);
+        let first_state = new_connection_states(&first, &ids)[&integration_id].clone();
+        let second_state = new_connection_states(&second, &ids)[&integration_id].clone();
+        let refreshed_first = new_connection_states(&first, &ids)[&integration_id].clone();
+
+        assert!(!first_state.load(Ordering::Acquire));
+        assert!(second_state.load(Ordering::Acquire));
+        assert!(refreshed_first.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn list_change_revokes_existing_tool_routes_until_refresh() {
+        let root = cache_test_root();
+        let id = uuid::Uuid::new_v4();
+        let cache = Arc::new(SchemaCache::at(root.clone()));
+        cache.write_index(id, Vec::new()).unwrap();
+        let active = Arc::new(AtomicBool::new(true));
+        let mut tools = Tools::with_schema_cache((*cache).clone());
+        tools.add(
+            id,
+            active.clone(),
+            "home",
+            Arc::new(Backend::HomeAssistant(HomeAssistant::new("http://ha", "test"))),
+            ToolDef {
+                name: "turn_on".into(),
+                description: "Turn on a light".into(),
+                schema: json!({"type":"object"}),
+            },
+            false,
+        ).unwrap();
+        tools.persist_index(id).unwrap();
+
+        McpHandler::default().for_integration(active).invalidate_tools();
+
+        assert!(tools.voice_specs("turn on the light").unwrap().is_empty());
+        assert!(tools.call("home__turn_on", "{}").await.text.contains("no longer available"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -783,15 +1194,26 @@ mod tests {
         assert_eq!(sanitize("My Home!"), "my_home_");
         assert_eq!(sanitize("  "), "integration");
 
-        let mut tools = Tools::default();
+        let root = cache_test_root();
+        let id = uuid::Uuid::new_v4();
+        let mut tools = Tools::with_schema_cache(SchemaCache::at(root.clone()));
         let backend = Arc::new(Backend::HomeAssistant(HomeAssistant::new("http://ha", "t")));
+        let active = Arc::new(AtomicBool::new(true));
         for _ in 0..3 {
             let def = ToolDef { name: "Do It".into(), description: String::new(), schema: json!({}) };
-            tools.add("home", backend.clone(), def, false);
+            tools.add(id, active.clone(), "home", backend.clone(), def, false).unwrap();
         }
+        tools.persist_index(id).unwrap();
         let mut names: Vec<_> = tools.routes.keys().cloned().collect();
         names.sort();
         assert_eq!(names, ["home__do_it", "home__do_it_2", "home__do_it_3"]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn cache_test_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent().unwrap().parent().unwrap()
+            .join("target").join(format!("tool-cache-test-{}", uuid::Uuid::new_v4()))
     }
 
     #[test]

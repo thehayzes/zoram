@@ -6,7 +6,9 @@ license.workspace = true
 
 [features]
 default = []
-voice = ["dep:axum", "dep:flacenc", "dep:hound", "dep:rubato", "dep:sherpa-rs"]
+voice = ["voice-pipeline", "dep:sherpa-rs"]
+voice-pipeline = ["dep:axum", "dep:flacenc", "dep:hound", "dep:rubato"]
+voice-onnx = ["voice-pipeline", "dep:libloading", "dep:ort", "dep:text-to-phonemes", "dep:transcribe-rs"]
 integrations = ["dep:open"]
 
 [dependencies]
@@ -17,15 +19,20 @@ base64 = "0.22"
 directories.workspace = true
 futures-util.workspace = true
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+libloading = { version = "=0.9.1", optional = true }
+ort = { version = "=2.0.0-rc.12", features = ["load-dynamic"], optional = true }
 reqwest.workspace = true
 reqwest-mcp = { package = "reqwest", version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 rmcp = { version = "3.12.1", default-features = false, features = ["auth", "client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
+text-to-phonemes = { version = "=0.1.0", optional = true }
+transcribe-rs = { version = "=0.3.12", features = ["onnx", "vad-silero"], optional = true }
 uuid = { version = "1", features = ["v4", "serde"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 axum = { version = "0.8", optional = true }

@@ -61,10 +61,22 @@ The current Sherpa bindings can terminate the process or return unchecked null
 pointers when loading invalid models. File-existence checks do not make
 arbitrary models safe, so production model loading remains disabled.
 
+The experimental `voice-onnx` feature provides CPU Silero VAD, Parakeet STT
+and English Piper TTS using ONNX Runtime. Runtime and model files are not
+packaged and the application does not start these engines. The ignored
+`voice_onnx::tests::real_models_recognize_and_synthesize_speech` test requires
+`ZORAM_ONNX_RUNTIME` to name an ONNX Runtime 1.24 or newer library and
+`ZORAM_VOICE_TEST_DIR` to contain `silero_vad_v4.onnx`, a `parakeet` model
+directory, `en_US-ljspeech-medium.onnx` and its JSON configuration, and
+`jfk.wav`. The ignored `voice::session::tests::fake_satellite_processes_real_speech_models`
+test uses the same fixtures to exercise simulated satellite audio and playback.
+Neither test verifies a running application or real hardware.
+
 An isolated voice LLM router can use a short prompt, a 128-token output cap,
 per-satellite conversation history and a lexical shortlist of tool schemas. It
-honors the same tool approval prompts as chat. This shortlist is not a lazy
-tool index, and the router is not yet attached to the running voice host.
+honors the same tool approval prompts as chat. Schemas for shortlisted tools
+are loaded from a persistent index; the router is not yet attached to the
+running voice host.
 
 For media-player playback, the feature-gated clip server converts Piper's WAV
 output to FLAC with the pure-Rust `flacenc` encoder and serves bounded,

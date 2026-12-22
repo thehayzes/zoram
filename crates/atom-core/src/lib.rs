@@ -19,6 +19,8 @@ pub mod voice_config;
 pub mod voice_llm;
 #[cfg(feature = "voice")]
 pub mod voice_engine;
+#[cfg(feature = "voice-onnx")]
+pub mod voice_onnx;
 
 pub use agent::{spawn, AgentHandle};
 pub use config::Config;
