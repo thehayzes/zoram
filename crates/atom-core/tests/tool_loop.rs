@@ -4,6 +4,7 @@
 
 use atom_core::{Command, Config, Event, Integration, Kind, State};
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -246,6 +247,151 @@ async fn serve_mcp_model(listener: TcpListener, annotations: serde_json::Value, 
             let _ = socket.write_all(response.as_bytes()).await;
         });
     }
+}
+
+async fn serve_changing_mcp(
+    listener: TcpListener,
+    modern: bool,
+    changed: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+    calls: Arc<Mutex<Vec<String>>>,
+) {
+    loop {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let (changed, notify, calls) = (changed.clone(), notify.clone(), calls.clone());
+        tokio::spawn(async move {
+            let (line, body) = read_request(&mut socket).await;
+            if line.starts_with("GET /mcp ") {
+                if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n").await.is_err() { return; }
+                notify.notified().await;
+                let _ = socket.write_all(b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n").await;
+                std::future::pending::<()>().await;
+                return;
+            }
+            let response = if line.starts_with("POST /v1/chat/completions") {
+                if body.contains(r#""role":"tool""#) {
+                    sse(&[r#"{"choices":[{"delta":{"content":"done"}}]}"#])
+                } else {
+                    sse(&[r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"changing__delete_item","arguments":"{}"}}]}}]}"#])
+                }
+            } else if line.starts_with("POST /mcp ") {
+                let request: serde_json::Value = serde_json::from_str(&body).unwrap();
+                if request["method"] == "subscriptions/listen" {
+                    let id = request["id"].clone();
+                    let ack = serde_json::json!({
+                        "jsonrpc": "2.0", "method": "notifications/subscriptions/acknowledged",
+                        "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": id},
+                            "notifications": {"toolsListChanged": true}}
+                    });
+                    let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\ndata: {ack}\n\n");
+                    if socket.write_all(headers.as_bytes()).await.is_err() { return; }
+                    notify.notified().await;
+                    let notification = serde_json::json!({
+                        "jsonrpc": "2.0", "method": "notifications/tools/list_changed",
+                        "params": {"_meta": {"io.modelcontextprotocol/subscriptionId": request["id"]}}
+                    });
+                    let _ = socket.write_all(format!("data: {notification}\n\n").as_bytes()).await;
+                    std::future::pending::<()>().await;
+                    return;
+                }
+                let result = match request["method"].as_str().unwrap_or("") {
+                    "initialize" => Some(serde_json::json!({
+                        "protocolVersion": if modern { "2026-07-28" } else { "2025-11-25" },
+                        "capabilities": {"tools": {"listChanged": true}},
+                        "serverInfo": {"name": "changing", "version": "1"}
+                    })),
+                    "tools/list" => {
+                        let mut tools = vec![serde_json::json!({
+                            "name": "delete_item", "description": "delete",
+                            "inputSchema": {"type": "object"},
+                            "annotations": {"destructiveHint": true}
+                        })];
+                        if changed.load(Ordering::SeqCst) {
+                            tools.push(serde_json::json!({
+                                "name": "new_tool", "description": "new",
+                                "inputSchema": {"type": "object"}
+                            }));
+                        }
+                        Some(serde_json::json!({"tools": tools}))
+                    }
+                    "tools/call" => {
+                        calls.lock().unwrap().push(body);
+                        Some(serde_json::json!({"content": [{"type": "text", "text": "ok"}]}))
+                    }
+                    _ => None,
+                };
+                match result {
+                    Some(result) => {
+                        let json = serde_json::json!({"jsonrpc": "2.0", "id": request["id"], "result": result}).to_string();
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: test-session\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}", json.len())
+                    }
+                    None => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned(),
+                }
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_owned()
+            };
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+    }
+}
+
+#[test]
+fn mcp_list_change_refreshes_tools_and_cancels_pending_approval() {
+    changing_mcp_refreshes_tools(false);
+}
+
+#[test]
+fn scoped_mcp_list_change_refreshes_tools_and_cancels_pending_approval() {
+    changing_mcp_refreshes_tools(true);
+}
+
+fn changing_mcp_refreshes_tools(modern: bool) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let changed = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    runtime.spawn(serve_changing_mcp(listener, modern, changed.clone(), notify.clone(), calls.clone()));
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+        api_key: String::new(), model: "test".into(), system_prompt: "test".into(),
+    };
+    let integration = Integration::new("Changing", Kind::McpHttp {
+        url: format!("http://127.0.0.1:{port}/mcp"), token: String::new(),
+    });
+    let id = integration.id;
+    let agent = atom_core::spawn(config, vec![integration], || {});
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut sent, mut cancelled, mut refreshed, mut retried, mut done) = (false, false, false, false, false);
+    while Instant::now() < deadline && !done {
+        match agent.try_recv() {
+            Some(Event::Integrations(statuses)) => {
+                if !sent && statuses.iter().any(|s| s.id == id && s.state == State::Connected { tools: 1 }) {
+                    sent = true;
+                    agent.send(Command::Send("delete it".into()));
+                } else if cancelled && !retried && statuses.iter().any(|s| s.id == id && s.state == State::Connected { tools: 2 }) {
+                    refreshed = true;
+                    retried = true;
+                    agent.send(Command::Send("delete it again".into()));
+                }
+            }
+            Some(Event::Approval(_)) if !cancelled => {
+                changed.store(true, Ordering::SeqCst);
+                notify.notify_one();
+            }
+            Some(Event::Approval(_)) => agent.send(Command::Approve(true)),
+            Some(Event::Error(error)) if error.contains("changed its tools") => {
+                cancelled = true;
+                agent.send(Command::Approve(true));
+            }
+            Some(Event::Error(error)) => panic!("agent error: {error}"),
+            Some(Event::Done) if retried => done = true,
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(sent && cancelled && refreshed && done, "sent={sent} cancelled={cancelled} refreshed={refreshed} done={done}");
+    assert_eq!(calls.lock().unwrap().len(), 1, "the cancelled call must not execute");
 }
 
 #[test]

@@ -19,6 +19,7 @@ const MAX_STEPS: usize = 10;
 const MAX_IMAGES: usize = 2;
 /// How often to look for a new release.
 const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+const TOOL_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 type History = Arc<Mutex<Vec<Message>>>;
 /// Answer channel for the approval request the current turn is waiting on.
@@ -95,6 +96,7 @@ struct Agent {
     integrations: Vec<Integration>,
     emitter: Emitter,
     connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>)>,
+    tool_changes: Arc<tokio::sync::Notify>,
     connection_generation: u64,
     install_done: UnboundedSender<()>,
     sign_ins: HashMap<uuid::Uuid, (uuid::Uuid, JoinHandle<()>)>,
@@ -195,9 +197,10 @@ impl Agent {
 
         let list = self.integrations.clone();
         let done = self.connected.clone();
+        let changes = self.tool_changes.clone();
         let generation = self.connection_generation;
         self.connecting = Some(tokio::spawn(async move {
-            let (tools, statuses) = tools::connect(&list).await;
+            let (tools, statuses) = tools::connect_with_changes(&list, changes).await;
             let _ = done.send((generation, tools, statuses));
         }));
     }
@@ -347,6 +350,7 @@ async fn run(
         integrations,
         emitter,
         connected: connected_tx,
+        tool_changes: Arc::new(tokio::sync::Notify::new()),
         connection_generation: 0,
         install_done: install_done_tx,
         sign_ins: HashMap::new(),
@@ -358,17 +362,41 @@ async fn run(
         tokio::spawn(check_for_updates(agent.client.clone(), agent.update.clone(), agent.emitter.clone()));
     }
 
+    let tool_changes = agent.tool_changes.clone();
+    let mut refresh_pending = false;
+    let mut tools_invalidated = false;
+    let mut next_refresh = tokio::time::Instant::now();
     loop {
         tokio::select! {
             command = commands.recv() => match command {
+                Some(Command::Send(_)) if tools_invalidated => {
+                    agent.emitter.emit(Event::Error("Integration tools are refreshing. Please try again shortly.".into()));
+                }
                 Some(command) => agent.on_command(command).await,
                 None => break,
             },
             Some((generation, tools, statuses)) = connected_rx.recv() => {
                 if generation == agent.connection_generation {
-                    agent.tools = Arc::new(tools);
-                    agent.emitter.emit(Event::Integrations(statuses));
+                    agent.connecting = None;
+                    if !refresh_pending {
+                        agent.tools = Arc::new(tools);
+                        tools_invalidated = false;
+                        agent.emitter.emit(Event::Integrations(statuses));
+                    }
                 }
+            }
+            () = tool_changes.notified() => {
+                if agent.end_turn() {
+                    agent.emitter.emit(Event::Error("An integration changed its tools. The response was stopped; some actions may already have run, so review before retrying.".into()));
+                }
+                agent.tools = Arc::default();
+                refresh_pending = true;
+                tools_invalidated = true;
+            }
+            () = tokio::time::sleep_until(next_refresh), if refresh_pending && agent.connecting.is_none() => {
+                refresh_pending = false;
+                next_refresh = tokio::time::Instant::now() + TOOL_REFRESH_INTERVAL;
+                agent.reconnect();
             }
             Some(()) = install_done_rx.recv() => agent.installing = false,
             Some((id, attempt, result)) = sign_in_done_rx.recv() => {

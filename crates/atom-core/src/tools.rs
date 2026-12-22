@@ -23,7 +23,72 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_RESULT_CHARS: usize = 8_000;
 const MAX_TOOL_NAME: usize = 64;
 
-type McpClient = Arc<RunningService<RoleClient, ()>>;
+#[derive(Clone, Default)]
+struct McpHandler {
+    tool_changes: Option<Arc<tokio::sync::Notify>>,
+}
+
+impl rmcp::ClientHandler for McpHandler {
+    async fn on_tool_list_changed(&self, _context: rmcp::service::NotificationContext<RoleClient>) {
+        if let Some(changes) = &self.tool_changes {
+            changes.notify_one();
+        }
+    }
+}
+
+type McpService = RunningService<RoleClient, McpHandler>;
+type McpClient = Arc<McpConnection>;
+
+struct McpConnection {
+    service: McpService,
+    subscription: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for McpConnection {
+    fn drop(&mut self) {
+        if let Some(task) = self.subscription.take() {
+            task.abort();
+        }
+    }
+}
+
+impl McpConnection {
+    async fn new(service: McpService, changes: Option<Arc<tokio::sync::Notify>>) -> Result<Self, String> {
+        use rmcp::model::{ProtocolVersion, ServerNotification, SubscriptionFilter};
+        let subscribe = service.peer_info().is_some_and(|info| {
+            info.protocol_version >= ProtocolVersion::V_2026_07_28
+                && info.capabilities.tools.as_ref().is_some_and(|tools| tools.list_changed == Some(true))
+        });
+        let subscription = if let Some(changes) = changes.filter(|_| subscribe) {
+            let mut subscription = service.listen(SubscriptionFilter::builder().tools_list_changed().build())
+                .await.map_err(|error| format!("could not subscribe to MCP tool changes: {error}"))?;
+            if subscription.acknowledged().tools_list_changed != Some(true) {
+                return Err("MCP server did not accept tool change notifications".into());
+            }
+            Some(tokio::spawn(async move {
+                loop {
+                    match subscription.next().await {
+                        Ok(Some(ServerNotification::ToolListChangedNotification(_))) => changes.notify_one(),
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            tracing::warn!("MCP tool change subscription ended");
+                            changes.notify_one();
+                            break;
+                        }
+                        Err(_) => {
+                            tracing::warn!("MCP tool change subscription failed; reconnecting");
+                            changes.notify_one();
+                            break;
+                        }
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+        Ok(Self { service, subscription })
+    }
+}
 
 /// What a tool returned: text for the model, plus any base64 PNG images
 /// (screenshots) it should be shown.
@@ -167,26 +232,36 @@ fn voice_terms(text: &str) -> HashSet<String> {
 /// Connects every enabled integration at once. Failures are reported per
 /// integration and never stop the others.
 pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationStatus>) {
-    connect_with_notes(integrations, crate::memory::Notes::default_dir()).await
+    connect_with_notes(integrations, crate::memory::Notes::default_dir(), McpHandler::default()).await
 }
 
-async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std::path::PathBuf>) -> (Tools, Vec<IntegrationStatus>) {
+pub(crate) async fn connect_with_changes(
+    integrations: &[Integration],
+    tool_changes: Arc<tokio::sync::Notify>,
+) -> (Tools, Vec<IntegrationStatus>) {
+    connect_with_notes(integrations, crate::memory::Notes::default_dir(), McpHandler { tool_changes: Some(tool_changes) }).await
+}
+
+async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std::path::PathBuf>, handler: McpHandler) -> (Tools, Vec<IntegrationStatus>) {
     crate::oauth::ensure_tls_provider();
-    let attempts = join_all(integrations.iter().map(|integration| async move {
-        if !integration.enabled {
-            return (State::Disabled, None);
-        }
-        let timeout = if matches!(integration.kind, Kind::Browser { .. }) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
-        let secrets = private_secrets(integration);
-        match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets)).await {
-            Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
-            Ok(Err(error)) if matches!(integration.kind, Kind::McpOAuth { .. })
-                && (error.contains("Sign in") || error.contains("AuthorizationRequired") || error.contains("authorization required")) =>
-            {
-                (State::NeedsReconnect, None)
+    let attempts = join_all(integrations.iter().map(|integration| {
+        let handler = handler.clone();
+        async move {
+            if !integration.enabled {
+                return (State::Disabled, None);
             }
-            Ok(Err(error)) => (State::Failed(redact(error, &secrets)), None),
-            Err(_) => (State::Failed("timed out while connecting".into()), None),
+            let timeout = if matches!(integration.kind, Kind::Browser { .. }) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
+            let secrets = private_secrets(integration);
+            match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets, handler)).await {
+                Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
+                Ok(Err(error)) if matches!(integration.kind, Kind::McpOAuth { .. })
+                    && (error.contains("Sign in") || error.contains("AuthorizationRequired") || error.contains("authorization required")) =>
+                {
+                    (State::NeedsReconnect, None)
+                }
+                Ok(Err(error)) => (State::Failed(redact(error, &secrets)), None),
+                Err(_) => (State::Failed("timed out while connecting".into()), None),
+            }
         }
     }))
     .await;
@@ -281,7 +356,7 @@ fn redact_value(value: &mut Value, secrets: &[String]) {
     }
 }
 
-async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<(Backend, Vec<ToolDef>), String> {
+async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: McpHandler) -> Result<(Backend, Vec<ToolDef>), String> {
     match kind {
         Kind::HomeAssistant { token, .. } if token.trim().is_empty() => Err("Sign in required. Select Sign in in Settings.".into()),
         Kind::McpHttp { url, token } if token.trim().is_empty() && crate::login::is_github_mcp(url) => {
@@ -309,19 +384,22 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
             }
             let output = dir.to_str().ok_or("browser output directory is not valid UTF-8")?;
             let args = vec!["-y".into(), "@playwright/mcp@0.0.85".into(), "--output-dir".into(), output.into()];
-            let client = mcp_stdio("npx", &args, &Default::default()).await?;
-            let (defs, _) = list_mcp_tools(&client).await?;
+            let changes = handler.tool_changes.clone();
+            let client = McpConnection::new(mcp_stdio("npx", &args, &Default::default(), handler).await?, changes).await?;
+            let (defs, _) = list_mcp_tools(&client.service).await?;
             Ok((Backend::Browser { client: Arc::new(client), output_dir: dir }, defs))
         }
         #[cfg(not(target_os = "android"))]
         Kind::McpStdio { command, args, env } => {
-            let client = mcp_stdio(command, args, env).await?;
-            let (defs, destructive) = list_mcp_tools(&client).await?;
+            let changes = handler.tool_changes.clone();
+            let client = McpConnection::new(mcp_stdio(command, args, env, handler).await?, changes).await?;
+            let (defs, destructive) = list_mcp_tools(&client.service).await?;
             Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new(), destructive }, defs))
         }
         Kind::McpHttp { url, token } => {
-            let client = mcp_http(url, token).await?;
-            let (mut defs, destructive) = list_mcp_tools(&client).await?;
+            let changes = handler.tool_changes.clone();
+            let client = McpConnection::new(mcp_http(url, token, handler).await?, changes).await?;
+            let (mut defs, destructive) = list_mcp_tools(&client.service).await?;
             for def in &mut defs {
                 if redact(def.name.clone(), secrets) != def.name {
                     return Err("MCP server exposed a private credential in a tool name.".into());
@@ -340,9 +418,11 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String]) -> Result<
                 client,
                 StreamableHttpClientTransportConfig::with_uri(url.trim().to_owned()),
             );
-            let service = ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
-            let (defs, destructive) = list_mcp_tools(&service).await?;
-            Ok((Backend::Mcp { client: Arc::new(service), secrets: Vec::new(), destructive }, defs))
+            let changes = handler.tool_changes.clone();
+            let service = handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))?;
+            let client = McpConnection::new(service, changes).await?;
+            let (defs, destructive) = list_mcp_tools(&client.service).await?;
+            Ok((Backend::Mcp { client: Arc::new(client), secrets: Vec::new(), destructive }, defs))
         }
     }
 }
@@ -351,7 +431,8 @@ async fn mcp_stdio(
     command: &str,
     args: &[String],
     env: &std::collections::BTreeMap<String, String>,
-) -> Result<RunningService<RoleClient, ()>, String> {
+    handler: McpHandler,
+) -> Result<McpService, String> {
     use rmcp::transport::TokioChildProcess;
     use rmcp::ServiceExt;
 
@@ -368,10 +449,10 @@ async fn mcp_stdio(
 
     cmd.args(args).envs(env);
     let transport = TokioChildProcess::new(cmd).map_err(|e| format!("could not start `{command}`: {e}"))?;
-    ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
+    handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
 }
 
-async fn mcp_http(url: &str, token: &str) -> Result<RunningService<RoleClient, ()>, String> {
+async fn mcp_http(url: &str, token: &str, handler: McpHandler) -> Result<McpService, String> {
     use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
     use rmcp::transport::StreamableHttpClientTransport;
     use rmcp::ServiceExt;
@@ -381,7 +462,7 @@ async fn mcp_http(url: &str, token: &str) -> Result<RunningService<RoleClient, (
         config = config.auth_header(token.trim().to_owned());
     }
     let transport = StreamableHttpClientTransport::from_config(config);
-    ().serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
+    handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
 }
 
 fn mcp_needs_approval(annotations: Option<&rmcp::model::ToolAnnotations>) -> bool {
@@ -390,7 +471,7 @@ fn mcp_needs_approval(annotations: Option<&rmcp::model::ToolAnnotations>) -> boo
     !read_only && destructive
 }
 
-async fn list_mcp_tools(client: &RunningService<RoleClient, ()>) -> Result<(Vec<ToolDef>, HashSet<String>), String> {
+async fn list_mcp_tools(client: &McpService) -> Result<(Vec<ToolDef>, HashSet<String>), String> {
     let tools = client.list_all_tools().await.map_err(|e| format!("could not list tools: {e}"))?;
     let mut destructive = HashSet::new();
     let defs = tools.into_iter()
@@ -408,7 +489,7 @@ async fn list_mcp_tools(client: &RunningService<RoleClient, ()>) -> Result<(Vec<
 }
 
 async fn call_mcp(
-    client: &RunningService<RoleClient, ()>,
+    client: &McpConnection,
     tool: &str,
     arguments: serde_json::Map<String, Value>,
 ) -> Result<String, String> {
@@ -418,7 +499,7 @@ async fn call_mcp(
     if !arguments.is_empty() {
         params.arguments = Some(arguments);
     }
-    let result = client.call_tool(params).await.map_err(|e| e.to_string())?;
+    let result = client.service.call_tool(params).await.map_err(|e| e.to_string())?;
     let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
 
     let mut text = value["content"]
@@ -443,7 +524,7 @@ async fn call_mcp(
 }
 
 async fn call_browser(
-    client: &RunningService<RoleClient, ()>,
+    client: &McpConnection,
     output_dir: &std::path::Path,
     tool: &str,
     arguments: serde_json::Map<String, Value>,
@@ -584,7 +665,7 @@ mod tests {
     #[tokio::test]
     async fn model_can_save_preferences_and_memory() {
         let dir = std::env::temp_dir().join(format!("atom-e2e-{}", uuid::Uuid::new_v4()));
-        let (tools, _) = connect_with_notes(&[], Some(dir.clone())).await;
+        let (tools, _) = connect_with_notes(&[], Some(dir.clone()), McpHandler::default()).await;
         let out = tools.call("atom__preferences_add", r#"{"entry":"Call me Sam"}"#).await;
         assert_eq!(out.text, "Saved to user preferences.");
         tools.call("atom__memory_add", r#"{"entry":"Wifi is in the garage"}"#).await;

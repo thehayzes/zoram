@@ -20,6 +20,12 @@ adds a bundled curated catalog and official MCP Registry search.
 - MCP calls require approval by default when their server marks them destructive
   or supplies no annotations. Users can opt out for an individual integration.
   Annotations are server claims, not a guarantee that a tool is safe.
+- MCP tool-list change notifications invalidate active tools and reconnect the
+  integrations to refresh their definitions and approval requirements. A turn in
+  progress is stopped because it may be using outdated definitions; actions
+  already executed cannot be undone. Changes are coalesced and refreshes are
+  rate-limited. Scoped tool-change subscriptions are used when required by the
+  negotiated MCP protocol.
 - `docs/integrations.md` records the authorization discovery and registration order
   rather than assuming provider-specific behavior.
 
