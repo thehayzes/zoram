@@ -402,6 +402,10 @@ async fn authorize_with_manager(
     state.start_authorization(request).await?;
     let auth_url = state.get_authorization_url().await?;
     let auth_url = authorization_url(&auth_url, google)?;
+    let states: Vec<_> = auth_url.query_pairs().filter_map(|(key, value)| (key == "state").then(|| value.into_owned())).collect();
+    let [expected_state] = states.as_slice() else {
+        bail!("authorization URL did not contain exactly one state parameter");
+    };
     show_url(auth_url.into());
     tokio::time::timeout(std::time::Duration::from_secs(300), async {
         loop {
@@ -426,6 +430,12 @@ async fn authorize_with_manager(
                 continue;
             };
             let callback = format!("http://127.0.0.1:{}{path}", listener.local_addr()?.port());
+            let callback_url = reqwest::Url::parse(&callback)?;
+            let states: Vec<_> = callback_url.query_pairs().filter_map(|(key, value)| (key == "state").then(|| value.into_owned())).collect();
+            if states.len() != 1 || states.first() != Some(expected_state) {
+                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                continue;
+            }
             let result = state.handle_callback_url(&callback).await.map_err(|e| anyhow!("sign-in failed: {e}"));
             let (status, body) = if result.is_ok() {
                 ("200 OK", "Sign-in completed. You can close this tab.")
@@ -558,7 +568,7 @@ mod tests {
         let (base, exchanges, server) = fake_server().await;
         let url = format!("{base}/mcp");
         let store = test_store(&url);
-        for valid in [false, true] {
+        {
             let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
             let (send, receive) = oneshot::channel();
             let login_store = store.clone();
@@ -574,13 +584,15 @@ mod tests {
             let pairs: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
             assert_eq!(pairs.get("code_challenge_method").map(String::as_str), Some("S256"));
             assert!(pairs["scope"].split_whitespace().any(|scope| scope == "from-challenge"));
-            let state = if valid { pairs["state"].as_str() } else { "wrong-state" };
             let mut callback = reqwest::Url::parse(&pairs["redirect_uri"]).unwrap();
-            callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", state);
-            let response = reqwest::get(callback).await.unwrap();
-            assert_eq!(response.status().is_success(), valid);
-            assert_eq!(task.await.unwrap().is_ok(), valid);
-            assert_eq!(exchanges.load(Ordering::SeqCst), usize::from(valid));
+            callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", "wrong-state");
+            assert_eq!(reqwest::get(callback.clone()).await.unwrap().status(), reqwest::StatusCode::BAD_REQUEST);
+            assert_eq!(exchanges.load(Ordering::SeqCst), 0);
+            callback.set_query(None);
+            callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", &pairs["state"]);
+            assert!(reqwest::get(callback).await.unwrap().status().is_success());
+            task.await.unwrap().unwrap();
+            assert_eq!(exchanges.load(Ordering::SeqCst), 1);
         }
 
         let mut saved = store.load().await.unwrap().unwrap();

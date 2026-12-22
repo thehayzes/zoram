@@ -55,6 +55,9 @@ adds a bundled curated catalog and official MCP Registry search.
   Google requires a registered OAuth client and API configuration, and does not
   provide dynamic client registration. See Google's
   [configuration guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
+  On desktop, if no client is bundled, the Google setup form accepts a
+  user-provided desktop OAuth client ID and secret; existing Google integrations
+  can reuse them.
   Android also needs a supported mobile redirect flow: Google does not permit
   loopback redirects for Android OAuth clients. The desktop loopback flow
   cannot simply be reused. See Google's
@@ -67,6 +70,9 @@ adds a bundled curated catalog and official MCP Registry search.
   Microsoft 365 apps. These gaps remain unresolved.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
+- OAuth integrations try the server's `WWW-Authenticate` challenge before
+  falling back to metadata discovery, so servers with nonstandard metadata
+  locations can provide their authorization details.
 - Android tracks each browser sign-in attempt, offers cancellation, and ignores
   late results from an older attempt.
 - Home Assistant setup can search for `_home-assistant._tcp.local.` on desktop

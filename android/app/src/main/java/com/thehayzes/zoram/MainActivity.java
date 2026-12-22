@@ -38,8 +38,9 @@ import java.util.UUID;
 import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
-    private static final int INK = Color.rgb(27, 38, 42);
-    private static final int ASSISTANT = Color.rgb(244, 246, 246);
+    private static final int BACKGROUND = Color.rgb(27, 27, 27);
+    private static final int SURFACE = Color.rgb(42, 47, 54);
+    private static final int ACCENT = Color.rgb(31, 111, 104);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final ArrayList<ChatMessage> messages = new ArrayList<>();
     private final Map<String, String> statuses = new HashMap<>();
@@ -114,10 +115,9 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        getWindow().setStatusBarColor(Color.WHITE);
-        getWindow().setNavigationBarColor(Color.WHITE);
-        getWindow().getDecorView().setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        getWindow().setStatusBarColor(BACKGROUND);
+        getWindow().setNavigationBarColor(BACKGROUND);
+        getWindow().getDecorView().setSystemUiVisibility(0);
         try {
             call(object("action", "start", "path", getFilesDir().getAbsolutePath(),
                     "native_lib_dir", getApplicationInfo().nativeLibraryDir));
@@ -164,7 +164,7 @@ public class MainActivity extends Activity {
     private TextView label(String text, int size) {
         TextView view = new TextView(this);
         view.setText(text);
-        view.setTextColor(INK);
+        view.setTextColor(Color.WHITE);
         view.setTextSize(size);
         return view;
     }
@@ -173,17 +173,17 @@ public class MainActivity extends Activity {
         button.setText(text);
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
-        button.setTextColor(INK);
+        button.setTextColor(Color.WHITE);
         GradientDrawable background = new GradientDrawable();
-        background.setColor(Color.WHITE);
-        background.setStroke(dp(1), INK);
-        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.rgb(220, 226, 226)), background, null));
+        background.setColor(SURFACE);
+        background.setStroke(dp(1), Color.rgb(90, 98, 108));
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.rgb(85, 95, 102)), background, null));
         button.setOnClickListener(action);
         return button;
     }
     private void page(String title) {
         root = column();
-        root.setBackgroundColor(Color.WHITE);
+        root.setBackgroundColor(BACKGROUND);
         setContentView(root);
         LinearLayout header = row();
         header.setPadding(dp(16), dp(8), dp(8), dp(8));
@@ -230,7 +230,7 @@ public class MainActivity extends Activity {
         root.addView(status);
         LinearLayout input = row();
         input.setPadding(dp(12), dp(4), dp(12), dp(4));
-        input.setBackgroundColor(INK);
+        input.setBackgroundColor(SURFACE);
         composer = new EditText(this);
         composer.setHint("Message Zoram");
         composer.setTextColor(Color.WHITE);
@@ -241,7 +241,7 @@ public class MainActivity extends Activity {
         composer.setMaxLines(4);
         input.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         send = button(running ? "Stop" : "Send", v -> send());
-        send.setBackgroundColor(INK);
+        send.setBackgroundColor(ACCENT);
         send.setTextColor(Color.WHITE);
         input.addView(send);
         root.addView(input);
@@ -276,11 +276,11 @@ public class MainActivity extends Activity {
         }
         for (ChatMessage message : messages) {
             TextView bubble = label(message.text.isEmpty() ? "..." : message.text, 16);
-            bubble.setTextColor(message.user ? Color.WHITE : INK);
+            bubble.setTextColor(Color.WHITE);
             bubble.setTextIsSelectable(true);
             bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
             GradientDrawable background = new GradientDrawable();
-            background.setColor(message.user ? INK : ASSISTANT);
+            background.setColor(message.user ? ACCENT : SURFACE);
             bubble.setBackground(background);
             bubble.setMaxWidth(Math.max(dp(120), getResources().getDisplayMetrics().widthPixels - dp(80)));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);

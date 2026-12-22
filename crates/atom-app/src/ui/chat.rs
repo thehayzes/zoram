@@ -27,11 +27,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
         if let Some(error) = &app.error {
             ui.colored_label(theme::ERROR, error);
         }
-        egui::Frame::new().fill(theme::INK).inner_margin(8.0).show(ui, |ui| ui.horizontal(|ui| {
+        ui.horizontal(|ui| {
             let editor = egui::TextEdit::multiline(&mut app.input)
-                .hint_text(egui::RichText::new("Message Zoram (Enter to send, Shift+Enter for a new line)").color(egui::Color32::LIGHT_GRAY))
-                .text_color(egui::Color32::WHITE)
-                .frame(egui::Frame::new())
+                .hint_text("Message Zoram (Enter to send, Shift+Enter for a new line)")
                 .desired_rows(2)
                 .desired_width((ui.available_width() - 80.0).max(0.0));
             let response = ui.add(editor);
@@ -45,17 +43,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
 
             ui.vertical(|ui| {
                 if app.busy {
-                    if ui.add(egui::Button::new(egui::RichText::new("Stop").color(egui::Color32::WHITE)).fill(theme::INK)).clicked() {
+                    if ui.button("Stop").clicked() {
                         app.agent.send(Command::Cancel);
                     }
-                } else if ui.add(egui::Button::new(egui::RichText::new("Send").color(egui::Color32::WHITE)).fill(theme::INK)).clicked() {
+                } else if ui.button("Send").clicked() {
                     app.submit();
                 }
-                if ui.add(egui::Button::new(egui::RichText::new("Clear").color(egui::Color32::WHITE)).fill(theme::INK)).clicked() {
+                if ui.button("Clear").clicked() {
                     app.agent.send(Command::Clear);
                 }
             });
-        }));
+        });
         ui.add_space(6.0);
     });
 
@@ -80,7 +78,7 @@ fn bubble(ui: &mut egui::Ui, role: Role, text: &str) {
     }
     let (fill, text_color, layout) = match role {
         Role::User => (theme::USER_BUBBLE, egui::Color32::WHITE, egui::Layout::right_to_left(egui::Align::TOP)),
-        _ => (theme::ASSISTANT_BUBBLE, theme::INK, egui::Layout::left_to_right(egui::Align::TOP)),
+        _ => (theme::ASSISTANT_BUBBLE, egui::Color32::WHITE, egui::Layout::left_to_right(egui::Align::TOP)),
     };
     ui.with_layout(layout, |ui| {
         egui::Frame::new().fill(fill).inner_margin(8.0).show(ui, |ui| {

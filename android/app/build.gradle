@@ -16,7 +16,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode providers.gradleProperty('zoramVersionCode').map { it.toInteger() }.getOrElse(7)
-        versionName providers.gradleProperty('zoramVersionName').getOrElse('0.10.11')
+        versionName providers.gradleProperty('zoramVersionName').getOrElse('0.10.12')
     }
 
     packagingOptions {

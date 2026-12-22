@@ -569,8 +569,19 @@ impl Agent {
                         }
                         let (url, client_id, client_secret, scopes, callback_port) =
                             (url.clone(), client_id.clone(), client_secret.clone(), scopes.clone(), *callback_port);
+                        let challenge = self.auth_challenges.get(&id).cloned();
                         tokio::spawn(async move {
-                            let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, None, |url| {
+                            let challenge = match challenge {
+                                Some(challenge) => Some(challenge),
+                                None => match tools::probe_oauth_challenge(&url).await {
+                                    Ok(challenge) => challenge,
+                                    Err(_) => {
+                                        tracing::warn!("Could not obtain MCP authentication challenge; trying OAuth metadata discovery");
+                                        None
+                                    }
+                                },
+                            };
+                            let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, challenge.as_deref(), |url| {
                                 emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
                             }).await.map(|()| None).map_err(|error| format!("{error:#}"));
                             let _ = done.send((id, attempt, result));

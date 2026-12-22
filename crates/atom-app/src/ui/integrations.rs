@@ -492,11 +492,11 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                                 action = Some(Action::SignIn(integration.id));
                             }
                         }
-                        if offers_api_key(integration, app.statuses.get(&integration.id))
-                            && ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new("Use API key")).clicked()
-                        {
-                            action = Some(Action::EnterApiKey(integration.id));
-                        }
+                    }
+                    if offers_api_key(integration, app.statuses.get(&integration.id))
+                        && ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new("Use API key")).clicked()
+                    {
+                        action = Some(Action::EnterApiKey(integration.id));
                     }
                     if app.confirm_delete == Some(integration.id) {
                         if ui.button("Confirm delete").clicked() {
@@ -639,14 +639,14 @@ fn google_client(existing: &[Integration]) -> Option<(String, String)> {
 fn prepare(name: &str, editor: &mut Editor, existing: &[Integration]) -> Option<Result<(), String>> {
     match &mut editor.fields {
         Fields::OAuth { client_id, client_secret, url, .. } if atom_core::login::is_google_mcp(url) => {
-            Some(match google_client(existing) {
+            match google_client(existing) {
                 Some((id, secret)) => {
                     *client_id = id;
                     *client_secret = secret;
-                    Ok(())
+                    Some(Ok(()))
                 }
-                None => Err("Google sign-in is not available in this build: Google requires an OAuth client registered for Zoram, and this release was built without one.".into()),
-            })
+                None => None,
+            }
         }
         Fields::Http { url, .. } if name == "GitHub" && atom_core::login::is_github_mcp(url) => {
             atom_core::login::github_client_id().map(|_| Ok(()))
@@ -1208,6 +1208,19 @@ mod tests {
             *callback_port = "0".into();
         }
         assert!(editor.build().is_err());
+    }
+
+    #[test]
+    fn google_setup_opens_credentials_form_when_no_client_is_bundled() {
+        if atom_core::login::google_client_id().is_none() {
+            let mut editor = Editor::blank("Gmail", oauth_fields("https://gmailmcp.googleapis.com/mcp"));
+            assert_eq!(prepare("Gmail", &mut editor, &[]), None);
+            if let Fields::OAuth { client_id, client_secret, .. } = &mut editor.fields {
+                *client_id = "client".into();
+                *client_secret = "secret".into();
+            }
+            assert!(matches!(editor.build().unwrap().kind, Kind::McpOAuth { client_id, .. } if client_id == "client"));
+        }
     }
 
     #[test]

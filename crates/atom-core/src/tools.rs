@@ -797,6 +797,16 @@ async fn mcp_http(url: &str, token: &str, handler: McpHandler, auto_oauth: bool)
     })
 }
 
+pub(crate) async fn probe_oauth_challenge(url: &str) -> Result<Option<String>, String> {
+    crate::oauth::ensure_tls_provider();
+    match tokio::time::timeout(Duration::from_secs(10), mcp_http(url, "", McpHandler::default(), true)).await {
+        Ok(Err(ConnectError::AuthenticationRequired(challenge))) => Ok(Some(challenge)),
+        Ok(Ok(_)) => Ok(None),
+        Ok(Err(ConnectError::Message(error))) => Err(error),
+        Err(_) => Err("MCP authentication challenge timed out".into()),
+    }
+}
+
 fn bearer_challenge(error: &rmcp::service::ClientInitializeError) -> Option<&str> {
     use rmcp::transport::streamable_http_client::StreamableHttpError;
     let rmcp::service::ClientInitializeError::TransportError { error, .. } = error else { return None };
@@ -1004,6 +1014,24 @@ if ([ConsoleProbe]::IsWindowVisible([ConsoleProbe]::GetConsoleWindow())) {
             }
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn oauth_setup_probes_the_servers_advertised_challenge() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 4096];
+            socket.read(&mut buffer).await.unwrap();
+            socket.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer resource_metadata=\"https://example.com/custom-metadata\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        });
+        assert_eq!(
+            probe_oauth_challenge(&format!("http://{address}/mcp")).await.unwrap().as_deref(),
+            Some("Bearer resource_metadata=\"https://example.com/custom-metadata\""),
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
