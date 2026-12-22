@@ -23,6 +23,11 @@ conversation matching is attempted before an LLM fallback when enabled.
 Synthesized audio is served at an address reachable by the device. Satellite
 tasks reconnect independently with backoff.
 
+Desktop and Android can search the local network for `_esphomelib._tcp.local.`
+announcements and fill in a satellite's address. Discovery is optional and
+does not connect to a device; verify the result and enter its encryption key
+before saving. Link-local-only IPv6 devices are not currently listed.
+
 ## Current limitations
 
 This design is not yet a complete voice pipeline. Do not treat an API connection

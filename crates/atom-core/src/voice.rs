@@ -29,7 +29,6 @@ pub const HELLO_REQUEST: u32 = 1;
 use {
     axum as _,
     hound as _,
-    mdns_sd as _,
     rubato as _,
     sherpa_rs as _,
 };

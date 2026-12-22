@@ -7,6 +7,7 @@ mod theme;
 
 use crate::tray::{self, Tray};
 use atom_core::{AgentHandle, Command, Config, Event, Integration, IntegrationStatus, Role, State};
+use atom_core::discovery::{DiscoveryKind, LocalService};
 use eframe::egui;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -50,6 +51,9 @@ pub struct AtomApp {
     voice_load_error: Option<String>,
     voice_editor: Option<VoiceEditor>,
     voice_status: HashMap<String, String>,
+    discovery_pending: Option<(Uuid, DiscoveryKind)>,
+    local_services: Option<(DiscoveryKind, Vec<LocalService>)>,
+    discovery_error: Option<(DiscoveryKind, String)>,
     sign_in: Option<SignIn>,
     pending_auth_discovery: Option<Uuid>,
     sign_in_error: Option<String>,
@@ -113,6 +117,9 @@ impl AtomApp {
             voice_load_error,
             voice_editor: None,
             voice_status: HashMap::new(),
+            discovery_pending: None,
+            local_services: None,
+            discovery_error: None,
             sign_in: None,
             pending_auth_discovery: None,
             sign_in_error: None,
@@ -218,6 +225,18 @@ impl AtomApp {
                 }
                 Event::RegistryResults(results) => self.registry_results = results,
                 Event::RegistryError(error) => self.sign_in_error = Some(error),
+                Event::LocalServices { id, kind, services } => {
+                    if self.discovery_pending == Some((id, kind)) {
+                        self.discovery_pending = None;
+                        self.local_services = Some((kind, services));
+                    }
+                }
+                Event::LocalDiscoveryError { id, kind, error } => {
+                    if self.discovery_pending == Some((id, kind)) {
+                        self.discovery_pending = None;
+                        self.discovery_error = Some((kind, error));
+                    }
+                }
             }
         }
     }
@@ -243,6 +262,20 @@ impl AtomApp {
         }
 
         self.agent.send(Command::SetIntegrations(self.integrations.clone()));
+    }
+
+    fn discover_local(&mut self, kind: DiscoveryKind) {
+        let id = Uuid::new_v4();
+        self.discovery_pending = Some((id, kind));
+        self.local_services = None;
+        self.discovery_error = None;
+        self.agent.send(Command::DiscoverLocalServices { id, kind });
+    }
+
+    fn cancel_discovery(&mut self) {
+        if let Some((id, _)) = self.discovery_pending.take() {
+            self.agent.send(Command::CancelLocalDiscovery { id });
+        }
     }
 
     /// Closing the window hides it; only the tray's Quit exits.

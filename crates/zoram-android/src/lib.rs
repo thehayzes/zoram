@@ -103,6 +103,10 @@ fn event(event: Event) -> Value {
         Event::VoiceStatus { name, status } => json!({"type":"voice_status", "name":name, "status":status}),
         Event::RegistryResults(results) => json!({"type":"registry_results", "results":results}),
         Event::RegistryError(error) => json!({"type":"registry_error", "text":error}),
+        Event::LocalServices { id, kind, services } =>
+            json!({"type":"local_services", "id":id.to_string(), "kind":kind, "services":services}),
+        Event::LocalDiscoveryError { id, kind, error } =>
+            json!({"type":"local_discovery_error", "id":id.to_string(), "kind":kind, "text":error}),
         Event::UpdateAvailable(_) | Event::UpdateStatus(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart => json!({"type":"ignored"}),
     }
 }
@@ -270,6 +274,17 @@ fn request(value: Value) -> Result<Value, String> {
             app.agent.send(Command::SearchRegistry(required(&value, "query")?.to_owned()));
             Ok(json!({}))
         }
+        "discover_local" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            let kind = serde_json::from_value(value["kind"].clone()).map_err(|e| e.to_string())?;
+            app.agent.send(Command::DiscoverLocalServices { id, kind });
+            Ok(json!({}))
+        }
+        "cancel_local_discovery" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            app.agent.send(Command::CancelLocalDiscovery { id });
+            Ok(json!({}))
+        }
         "signin" => {
             let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
             let attempt = uuid::Uuid::new_v4();
@@ -352,6 +367,21 @@ mod tests {
         assert_eq!(value["id"], id.to_string());
         assert_eq!(value["attempt"], attempt.to_string());
         assert!(value["error"].is_null());
+    }
+
+    #[test]
+    fn discovery_results_identify_the_request_and_service() {
+        let id = uuid::Uuid::new_v4();
+        let value = event(Event::LocalServices {
+            id,
+            kind: atom_core::discovery::DiscoveryKind::EspHome,
+            services: vec![atom_core::discovery::LocalService {
+                name: "Kitchen".into(), host: "192.0.2.1".into(), port: 6053, url: None,
+            }],
+        });
+        assert_eq!(value["id"], id.to_string());
+        assert_eq!(value["kind"], "esp_home");
+        assert_eq!(value["services"][0]["port"], 6053);
     }
 
     #[test]

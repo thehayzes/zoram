@@ -9,6 +9,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -34,6 +35,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
     private static final int INK = Color.rgb(27, 38, 42);
@@ -51,6 +53,16 @@ public class MainActivity extends Activity {
     private TextView voiceStatus;
     private Button send;
     private AlertDialog approvalDialog;
+    private AlertDialog discoveryDialog;
+    private WifiManager.MulticastLock multicastLock;
+    private String discoveryId;
+    private Consumer<JSONObject> discoverySelection;
+    private final Runnable discoveryTimeout = () -> {
+        if (discoveryId != null) {
+            cancelLocalDiscovery();
+            showError("Local discovery timed out. You can enter the address manually.");
+        }
+    };
     private static String approvalRequestId;
     private static String approvalPrompt;
     private static String pendingAuthDiscovery;
@@ -112,9 +124,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onStop() {
+        cancelLocalDiscovery();
+        super.onStop();
+    }
+
     @Override protected void onDestroy() {
         handler.removeCallbacks(poll);
         handler.removeCallbacks(animateThinking);
+        cancelLocalDiscovery();
         if (approvalDialog != null) approvalDialog.dismiss();
         super.onDestroy();
     }
@@ -336,6 +354,15 @@ public class MainActivity extends Activity {
             case "registry_error":
                 showError(event.optString("text"));
                 break;
+            case "local_services":
+                if (event.optString("id").equals(discoveryId)) showLocalServices(event.getJSONArray("services"));
+                break;
+            case "local_discovery_error":
+                if (event.optString("id").equals(discoveryId)) {
+                    finishLocalDiscovery();
+                    showError("Local discovery failed: " + event.optString("text"));
+                }
+                break;
             case "restore":
                 if (!event.optString("text").isEmpty()) {
                     pendingAuthDiscovery = null;
@@ -423,6 +450,8 @@ public class MainActivity extends Activity {
                 }
             }
             form.addView(button("Add satellite", v -> addVoiceSatellite(satelliteForms, satellites, new JSONObject())));
+            form.addView(button("Find satellites", v -> discoverLocal("esp_home",
+                    service -> addVoiceSatellite(satelliteForms, satellites, service))));
             EditText httpBind = field(form, "HTTP audio bind address", voice.optString("http_bind"), false);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
             EditText sttCommand = field(form, "STT command (optional)", voice.optString("stt_command"), false);
@@ -499,8 +528,9 @@ public class MainActivity extends Activity {
                 list.addView(label(statuses.getOrDefault(id, "Connecting..."), 14));
                 LinearLayout buttons = row();
                 buttons.addView(button("Edit", v -> editIntegration(item)), new LinearLayout.LayoutParams(0, -2, 1));
-                if ("mcp_o_auth".equals(item.optString("type"))
-                        || ("mcp_http".equals(item.optString("type")) && "Needs reconnect".equals(statuses.get(id)))) {
+                if (item.optBoolean("enabled", true) && ("home_assistant".equals(item.optString("type"))
+                        || "mcp_o_auth".equals(item.optString("type"))
+                        || ("mcp_http".equals(item.optString("type")) && "Needs reconnect".equals(statuses.get(id))))) {
                     Button signIn = id.equals(signInId)
                             ? button("Cancel", v -> cancelSignIn())
                             : button("Sign in", v -> startSignIn(id));
@@ -563,6 +593,74 @@ public class MainActivity extends Activity {
             }
         } catch (Exception e) { showError(e.getMessage()); }
     }
+    private void discoverLocal(String kind, Consumer<JSONObject> selection) {
+        cancelLocalDiscovery();
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+            if (wifi != null) {
+                multicastLock = wifi.createMulticastLock("zoram-discovery");
+                multicastLock.setReferenceCounted(false);
+                multicastLock.acquire();
+            }
+            discoveryId = UUID.randomUUID().toString();
+            discoverySelection = selection;
+            if (!invoke(object("action", "discover_local", "id", discoveryId, "kind", kind))) {
+                finishLocalDiscovery();
+                return;
+            }
+            discoveryDialog = new AlertDialog.Builder(this).setTitle("Searching local network")
+                    .setMessage("Looking for nearby services…")
+                    .setNegativeButton("Cancel", (dialog, which) -> cancelLocalDiscovery())
+                    .setOnCancelListener(dialog -> cancelLocalDiscovery()).show();
+            handler.postDelayed(discoveryTimeout, 15000);
+        } catch (Exception e) {
+            finishLocalDiscovery();
+            showError("Could not start local discovery: " + e.getMessage());
+        }
+    }
+    private void showLocalServices(JSONArray services) throws JSONException {
+        Consumer<JSONObject> selection = discoverySelection;
+        finishLocalDiscovery();
+        if (selection == null) return;
+        if (services.length() == 0) {
+            new AlertDialog.Builder(this).setMessage("No services found. You can enter the address manually.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        String[] labels = new String[services.length()];
+        for (int i = 0; i < services.length(); i++) {
+            JSONObject item = services.getJSONObject(i);
+            String address = item.optString("url");
+            if (address.isEmpty() || "null".equals(address)) address = item.optString("host") + ":" + item.optInt("port");
+            labels[i] = item.optString("name") + " — " + address
+                    + (address.startsWith("http://") ? " (HTTP: credentials are not protected)" : "");
+        }
+        new AlertDialog.Builder(this).setTitle("Choose a local service; verify its address")
+                .setItems(labels, (dialog, which) -> {
+                    try { selection.accept(services.getJSONObject(which)); }
+                    catch (JSONException e) { showError("Could not read the discovered service: " + e.getMessage()); }
+                }).setNegativeButton("Cancel", null).show();
+    }
+    private void cancelLocalDiscovery() {
+        if (discoveryId != null) {
+            try { call(object("action", "cancel_local_discovery", "id", discoveryId)); }
+            catch (Exception e) { android.util.Log.w("Zoram", "Could not cancel local discovery", e); }
+        }
+        finishLocalDiscovery();
+    }
+    private void finishLocalDiscovery() {
+        handler.removeCallbacks(discoveryTimeout);
+        discoveryId = null;
+        discoverySelection = null;
+        if (discoveryDialog != null) {
+            discoveryDialog.dismiss();
+            discoveryDialog = null;
+        }
+        if (multicastLock != null) {
+            if (multicastLock.isHeld()) multicastLock.release();
+            multicastLock = null;
+        }
+    }
     private void enterApiKey(String id) {
         EditText key = new EditText(this);
         key.setSingleLine(true);
@@ -613,7 +711,9 @@ public class MainActivity extends Activity {
             if (savedScopes != null) for (int i = 0; i < savedScopes.length(); i++) scopeList.add(savedScopes.optString(i));
             scopes = field(form, "Scopes (space-separated, optional)", String.join(" ", scopeList), false);
         } else {
-            token = field(form, "Bearer token" + ("mcp_http".equals(type) ? " (optional)" : ""), item.optString("token"), true);
+            token = field(form, "home_assistant".equals(type)
+                    ? "Access token (optional; leave empty to sign in)" : "Bearer token (optional)",
+                    item.optString("token"), true);
         }
         if ("mcp_http".equals(type)) {
             privateUrl.setText("URL contains credentials");
@@ -626,6 +726,14 @@ public class MainActivity extends Activity {
             form.addView(label("Approval relies on server annotations, which may be inaccurate. Turning this off always allows MCP actions for this integration.", 14));
         }
         EditText finalToken = token, finalClient = client, finalSecret = secret, finalScopes = scopes;
+        if ("home_assistant".equals(type)) {
+            form.addView(button("Find Home Assistant", v -> discoverLocal("home_assistant", service -> {
+                String found = service.optString("url");
+                if (found.isEmpty()) { showError("The discovered instance has no usable address."); return; }
+                if (!found.equals(url.getText().toString())) finalToken.setText("");
+                url.setText(found);
+            })));
+        }
         form.addView(button("Save integration", v -> {
             JSONObject updated = object("id", item.optString("id", UUID.randomUUID().toString()),
                     "name", name.getText().toString().trim(), "type", type, "enabled", enabled.isChecked(),
@@ -643,7 +751,8 @@ public class MainActivity extends Activity {
                 if (invoke(object("action", "save_integration", "integration", updated))) {
                     if (!item.has("id") && enabled.isChecked()) {
                         String id = updated.getString("id");
-                        if ("mcp_o_auth".equals(type)) startSignIn(id);
+                        if ("mcp_o_auth".equals(type)
+                                || ("home_assistant".equals(type) && finalToken.getText().toString().trim().isEmpty())) startSignIn(id);
                         else if ("mcp_http".equals(type) && !privateUrl.isChecked()
                                 && finalToken.getText().toString().trim().isEmpty()) pendingAuthDiscovery = id;
                     }

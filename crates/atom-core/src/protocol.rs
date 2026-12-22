@@ -82,6 +82,8 @@ pub enum Command {
     /// Look for a new release now and report the result with [`Event::UpdateStatus`].
     CheckForUpdates,
     SearchRegistry(String),
+    DiscoverLocalServices { id: uuid::Uuid, kind: crate::discovery::DiscoveryKind },
+    CancelLocalDiscovery { id: uuid::Uuid },
 }
 
 /// Updates from the agent to a front end.
@@ -121,4 +123,6 @@ pub enum Event {
     VoiceStatus { name: String, status: String },
     RegistryResults(Vec<(String, Option<String>, Vec<String>)>),
     RegistryError(String),
+    LocalServices { id: uuid::Uuid, kind: crate::discovery::DiscoveryKind, services: Vec<crate::discovery::LocalService> },
+    LocalDiscoveryError { id: uuid::Uuid, kind: crate::discovery::DiscoveryKind, error: String },
 }

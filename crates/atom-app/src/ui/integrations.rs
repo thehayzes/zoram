@@ -1,5 +1,6 @@
 use super::{theme, AtomApp};
 use atom_core::{Command, Integration, Kind, State};
+use atom_core::discovery::DiscoveryKind;
 use eframe::egui;
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -106,6 +107,36 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     }
     if let Some(status) = app.voice_status.get("Voice") {
         ui.weak(status);
+    }
+    if ui.add_enabled(app.discovery_pending.is_none(), egui::Button::new("Find satellites")).clicked() {
+        app.discover_local(DiscoveryKind::EspHome);
+    }
+    if matches!(app.discovery_pending, Some((_, DiscoveryKind::EspHome))) {
+        ui.label("Searching the local network…");
+        if ui.button("Cancel search").clicked() { app.cancel_discovery(); }
+    }
+    if let Some((DiscoveryKind::EspHome, error)) = &app.discovery_error {
+        ui.colored_label(theme::ERROR, format!("Discovery: {error}"));
+    }
+    let mut selected = None;
+    if let Some((DiscoveryKind::EspHome, services)) = &app.local_services {
+        if services.is_empty() { ui.weak("No satellites found. You can enter an address manually."); }
+        for service in services {
+            if ui.add_enabled(app.voice_editor.is_none(), egui::Button::new(format!(
+                "{} — {}:{}", service.name, service.host, service.port
+            ))).clicked() {
+                selected = Some(service.clone());
+            }
+        }
+    }
+    if let Some(service) = selected {
+        app.voice_editor = Some(super::VoiceEditor {
+            satellite_name: service.name,
+            satellite_host: service.host,
+            satellite_port: service.port.to_string(),
+            ..Default::default()
+        });
+        app.local_services = None;
     }
     ui.text_edit_singleline(&mut app.voice_config.http_bind);
     ui.label("HTTP audio bind address");
@@ -820,6 +851,8 @@ fn status_text(state: Option<&State>, enabled: bool) -> (egui::Color32, String) 
 fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
     let Some(editor) = app.editor.as_mut() else { return };
     let (mut save, mut cancel) = (false, false);
+    let mut find_home_assistant = false;
+    let mut cancel_discovery = false;
 
     ui.heading(if editor.id.is_some() { "Edit integration" } else { "New integration" });
     ui.separator();
@@ -841,6 +874,28 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                 field(ui, "URL", |ui| {
                     ui.add(egui::TextEdit::singleline(url).hint_text("http://homeassistant.local:8123"))
                 });
+                if ui.add_enabled(app.discovery_pending.is_none(), egui::Button::new("Find Home Assistant")).clicked() {
+                    find_home_assistant = true;
+                }
+                if matches!(app.discovery_pending, Some((_, DiscoveryKind::HomeAssistant))) {
+                    ui.label("Searching the local network…");
+                    cancel_discovery = ui.button("Cancel search").clicked();
+                }
+                if let Some((DiscoveryKind::HomeAssistant, error)) = &app.discovery_error {
+                    ui.colored_label(theme::ERROR, format!("Discovery: {error}"));
+                }
+                if let Some((DiscoveryKind::HomeAssistant, services)) = &app.local_services {
+                    ui.weak("Verify the address before selecting it. HTTP does not protect credentials in transit.");
+                    if services.is_empty() { ui.weak("No Home Assistant instances found. Enter the address manually."); }
+                    for service in services {
+                        if let Some(discovered_url) = &service.url {
+                            if ui.button(format!("{} — {}", service.name, discovered_url)).clicked() {
+                                if url != discovered_url { token.clear(); }
+                                *url = discovered_url.clone();
+                            }
+                        }
+                    }
+                }
                 ui.weak("Zoram opens Home Assistant's own sign-in page and creates its access token for you.");
                 egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
                     field(ui, "Access token (leave empty to sign in with the browser)", |ui| {
@@ -955,6 +1010,8 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
             Err(message) => editor.error = Some(message),
         }
     }
+    if find_home_assistant { app.discover_local(DiscoveryKind::HomeAssistant); }
+    if cancel_discovery { app.cancel_discovery(); }
 }
 
 fn field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> egui::Response) {

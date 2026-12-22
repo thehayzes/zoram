@@ -23,6 +23,10 @@ adds a bundled curated catalog and official MCP Registry search.
   `Needs reconnect`, where browser sign-in is available.
 - Android tracks each browser sign-in attempt, offers cancellation, and ignores
   late results from an older attempt.
+- Home Assistant setup can search for `_home-assistant._tcp.local.` on desktop
+  and Android. Select the instance explicitly; mDNS announcements are not
+  authenticated. Its advertised internal URL is used when available, otherwise
+  the discovered address uses HTTP. HTTP does not protect credentials in transit.
 - MCP calls require approval by default when their server marks them destructive
   or supplies no annotations. Users can opt out for an individual integration.
   Annotations are server claims, not a guarantee that a tool is safe. Approval

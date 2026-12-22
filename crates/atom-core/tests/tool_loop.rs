@@ -108,7 +108,7 @@ fn model_tool_call_reaches_home_assistant() {
             Some(Event::Error(error)) => panic!("agent error: {error}"),
             Some(Event::Cleared) => {}
             Some(Event::Approval { .. }) => panic!("Home Assistant must not ask for approval"),
-            Some(Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart | Event::IntegrationsRestored { .. } | Event::IntegrationSignInUrl { .. } | Event::IntegrationSignInCode { .. } | Event::UpdateStatus(_) | Event::IntegrationSignInFinished { .. } | Event::VoiceStatus { .. } | Event::RegistryResults(..) | Event::RegistryError(_) | Event::ApprovalClosed { .. }) => {}
+            Some(Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart | Event::IntegrationsRestored { .. } | Event::IntegrationSignInUrl { .. } | Event::IntegrationSignInCode { .. } | Event::UpdateStatus(_) | Event::IntegrationSignInFinished { .. } | Event::VoiceStatus { .. } | Event::RegistryResults(..) | Event::RegistryError(_) | Event::LocalServices { .. } | Event::LocalDiscoveryError { .. } | Event::ApprovalClosed { .. }) => {}
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     }

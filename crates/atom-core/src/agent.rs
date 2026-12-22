@@ -151,6 +151,7 @@ struct Agent {
     turn: Option<Turn>,
     connecting: Option<JoinHandle<()>>,
     registry_search: Option<JoinHandle<()>>,
+    local_discovery: Option<(uuid::Uuid, JoinHandle<()>)>,
     voice: Option<JoinHandle<()>>,
     integrations: Vec<Integration>,
     emitter: Emitter,
@@ -310,6 +311,26 @@ impl Agent {
                     }
                 }));
             }
+            Command::DiscoverLocalServices { id, kind } => {
+                if let Some((_, task)) = self.local_discovery.take() {
+                    task.abort();
+                    let _ = task.await;
+                }
+                let emitter = self.emitter.clone();
+                self.local_discovery = Some((id, tokio::spawn(async move {
+                    match crate::discovery::discover(kind).await {
+                        Ok(services) => emitter.emit(Event::LocalServices { id, kind, services }),
+                        Err(error) => emitter.emit(Event::LocalDiscoveryError { id, kind, error: format!("{error:#}") }),
+                    }
+                })));
+            }
+            Command::CancelLocalDiscovery { id } => {
+                if self.local_discovery.as_ref().is_some_and(|(current, _)| *current == id) {
+                    let (_, task) = self.local_discovery.take().expect("matching discovery exists");
+                    task.abort();
+                    let _ = task.await;
+                }
+            }
             Command::SignInIntegration { id, attempt } => {
                 if let Some((_, task)) = self.sign_ins.remove(&id) {
                     task.abort();
@@ -414,6 +435,7 @@ async fn run(
         turn: None,
         connecting: None,
         registry_search: None,
+        local_discovery: None,
         voice: None,
         integrations,
         emitter,
@@ -501,6 +523,10 @@ async fn run(
         let _ = task.await;
     }
     if let Some(task) = agent.registry_search.take() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some((_, task)) = agent.local_discovery.take() {
         task.abort();
         let _ = task.await;
     }
