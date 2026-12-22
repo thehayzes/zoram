@@ -261,6 +261,19 @@ impl OnnxTts {
 
 #[async_trait::async_trait]
 impl Vad for OnnxVad {
+    async fn reset(&mut self) -> Result<()> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            use transcribe_rs::vad::Vad as _;
+            let mut state = lock(&inner)?;
+            state.pending.clear();
+            state.model.reset();
+            Ok(())
+        })
+        .await
+        .context("VAD reset task failed")?
+    }
+
     async fn is_speech(&mut self, samples: &[i16]) -> Result<bool> {
         ensure!(
             samples.len() <= 512,
@@ -433,6 +446,16 @@ mod tests {
             speech_frames += usize::from(vad.is_speech(frame).await?);
         }
         assert!(speech_frames > 20, "VAD did not detect the recorded speech");
+        vad.reset().await?;
+        assert!(lock(&vad.inner)?.pending.is_empty());
+        let mut first_pass = Vec::new();
+        for frame in samples.chunks(512).take(100) {
+            first_pass.push(vad.is_speech(frame).await?);
+        }
+        vad.reset().await?;
+        for (frame, expected) in samples.chunks(512).take(100).zip(first_pass) {
+            assert_eq!(vad.is_speech(frame).await?, expected);
+        }
 
         let mut stt = OnnxStt::load(root.join("parakeet")).await?;
         assert!(stt.transcribe(b"not a wav").await.is_err());

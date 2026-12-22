@@ -82,6 +82,7 @@ pub struct VoiceEditor {
     pub satellite_host: String,
     pub satellite_port: String,
     pub satellite_room: String,
+    pub satellite_ha_device_id: String,
     pub satellite_psk: String,
 }
 

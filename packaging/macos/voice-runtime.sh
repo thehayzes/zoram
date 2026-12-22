@@ -19,7 +19,7 @@ build_dir="$root/target/voice-runtime-macos/intel-build"
     cd "$source_dir"
     ./build.sh --config Release --build_shared_lib --build_dir "$build_dir" \
         --parallel 2 --skip_tests --skip_submodule_sync --compile_no_warning_as_error \
-        --cmake_extra_defines CMAKE_OSX_ARCHITECTURES=x86_64
+        --cmake_extra_defines CMAKE_OSX_ARCHITECTURES=x86_64 onnxruntime_BUILD_UNIT_TESTS=OFF
 )
 
 archive="$(mktemp)"
@@ -37,6 +37,6 @@ tar -xOzf "$archive" onnxruntime-osx-arm64-1.24.2/ThirdPartyNotices.txt \
 lipo -create "$root/target/voice-runtime-macos/arm64.dylib" \
     "$build_dir/Release/libonnxruntime.1.24.2.dylib" \
     -output "$root/target/voice-runtime-macos/libonnxruntime.dylib"
-lipo -verify_arch arm64 x86_64 "$root/target/voice-runtime-macos/libonnxruntime.dylib"
+lipo "$root/target/voice-runtime-macos/libonnxruntime.dylib" -verify_arch arm64 x86_64
 install_name_tool -id @rpath/libonnxruntime.dylib "$root/target/voice-runtime-macos/libonnxruntime.dylib"
 codesign --force --sign - "$root/target/voice-runtime-macos/libonnxruntime.dylib"

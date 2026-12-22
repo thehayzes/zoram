@@ -86,7 +86,7 @@ public class MainActivity extends Activity {
     }
 
     private static final class VoiceSatelliteInputs {
-        EditText name, host, port, room, key;
+        EditText name, host, port, room, haDeviceId, key;
     }
 
     private final Runnable poll = new Runnable() {
@@ -521,6 +521,7 @@ public class MainActivity extends Activity {
                             "host", satellite.host.getText().toString().trim(),
                             "port", satellite.port.getText().toString().trim(),
                             "room", satellite.room.getText().toString().trim(),
+                            "ha_device_id", satellite.haDeviceId.getText().toString().trim(),
                             "noise_psk", satellite.key.getText().toString().trim()));
                 }
                 JSONArray updatedPhrases = new JSONArray();
@@ -570,6 +571,7 @@ public class MainActivity extends Activity {
         inputs.host = field(form, "Satellite host", value.optString("host"), false);
         inputs.port = field(form, "Port", value.optString("port", "6053"), false);
         inputs.room = field(form, "Room", value.optString("room"), false);
+        inputs.haDeviceId = field(form, "Home Assistant device ID (optional, for room context)", value.optString("ha_device_id"), false);
         inputs.key = field(form, "Noise PSK (optional)", value.isNull("noise_psk") ? "" : value.optString("noise_psk"), true);
         satellites.add(inputs);
         form.addView(button("Remove satellite", v -> {

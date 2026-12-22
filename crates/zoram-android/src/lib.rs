@@ -140,6 +140,7 @@ fn voice_satellites(values: &[Value]) -> Result<Vec<SatelliteConfig>, String> {
             port,
             noise_psk: (!key.is_empty()).then(|| key.to_owned()),
             room: required(value, "room")?.trim().into(),
+            ha_device_id: value.get("ha_device_id").and_then(Value::as_str).unwrap_or("").trim().into(),
         });
     }
     Ok(satellites)
@@ -231,6 +232,7 @@ fn request(value: Value) -> Result<Value, String> {
                     port,
                     noise_psk: (!psk.is_empty()).then_some(psk),
                     room,
+                    ha_device_id: voice.satellites.first().map(|satellite| satellite.ha_device_id.clone()).unwrap_or_default(),
                 };
                 if let Some(first) = voice.satellites.first_mut() {
                     *first = satellite;
@@ -435,11 +437,13 @@ mod tests {
     #[test]
     fn validates_all_voice_satellites() {
         let input = json!([
-            {"name":"Kitchen","host":"kitchen.local","port":"6053","room":"Kitchen","noise_psk":""},
+            {"name":"Kitchen","host":"kitchen.local","port":"6053","room":"Kitchen","ha_device_id":"abc123","noise_psk":""},
             {"name":"Study","host":"study.local","port":"6054","room":"Study","noise_psk":"key"}
         ]);
         let satellites = voice_satellites(input.as_array().unwrap()).unwrap();
         assert_eq!(satellites.len(), 2);
+        assert_eq!(satellites[0].ha_device_id, "abc123");
+        assert!(satellites[1].ha_device_id.is_empty());
         assert_eq!(satellites[1].port, 6054);
         assert_eq!(satellites[1].noise_psk.as_deref(), Some("key"));
         let duplicate = json!([

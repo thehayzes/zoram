@@ -225,7 +225,7 @@ async fn run_onnx_voice(
     let ha_url = config.ha_url.clone();
     let ha_token = config.ha_token.clone();
     let ack = config.ack_phrases.first().map(|phrase| phrase.trim().to_owned());
-    run_with_engines(config, move |_| {
+    run_with_engines(config, move |satellite| {
         let (client, approvals, emitter, context) = (client.clone(), approvals.clone(), emitter.clone(), context.clone());
         let (stt, tts, vad_path) = (stt.clone(), tts.clone(), vad_path.clone());
         let (ha_url, ha_token) = (ha_url.clone(), ha_token.clone());
@@ -238,7 +238,9 @@ async fn run_onnx_voice(
             let live = LiveVoiceRouter { inner, context: receiver };
             let router = if ha_first {
                 AgentVoiceRouter::HomeAssistant(
-                    crate::voice::HomeAssistantRouter::new(&ha_url, &ha_token, live)?.with_empty_action_ack(ack)
+                    crate::voice::HomeAssistantRouter::new(&ha_url, &ha_token, live)?
+                        .with_empty_action_ack(ack)
+                        .with_device_id(&satellite.ha_device_id)
                 )
             } else {
                 AgentVoiceRouter::Direct(live)
@@ -970,10 +972,28 @@ mod tests {
         let ha_address = ha.local_addr().unwrap();
         let ha_task = tokio::spawn(async move {
             let (mut socket, _) = ha.accept().await.unwrap();
-            let mut request = vec![0; 8192];
-            let count = socket.read(&mut request).await.unwrap();
-            let headers = String::from_utf8_lossy(&request[..count]);
-            assert!(headers.starts_with("POST /api/conversation/process "));
+            let mut request = Vec::new();
+            let header_end = loop {
+                let mut buf = [0; 1024];
+                let count = socket.read(&mut buf).await.unwrap();
+                assert_ne!(count, 0);
+                request.extend_from_slice(&buf[..count]);
+                if let Some(end) = request.windows(4).position(|bytes| bytes == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end]).to_lowercase();
+            assert!(headers.starts_with("post /api/conversation/process "));
+            let length: usize = headers.lines().find_map(|line| line.strip_prefix("content-length: "))
+                .unwrap().trim().parse().unwrap();
+            while request.len() < header_end + length {
+                let mut buf = [0; 1024];
+                let count = socket.read(&mut buf).await.unwrap();
+                assert_ne!(count, 0);
+                request.extend_from_slice(&buf[..count]);
+            }
+            let request_body: serde_json::Value = serde_json::from_slice(&request[header_end..header_end + length]).unwrap();
+            assert_eq!(request_body["device_id"], "test-device");
             let body = r#"{"response":{"response_type":"action_done","speech":{"plain":{"speech":""}},"data":{"failed":[]}},"conversation_id":"follow-up","continue_conversation":true}"#;
             socket.write_all(format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -1027,7 +1047,7 @@ mod tests {
         let config = crate::voice_config::VoiceConfig {
             satellites: vec![crate::voice_config::SatelliteConfig {
                 name: "test".into(), host: "127.0.0.1".into(), port,
-                noise_psk: None, room: String::new(),
+                noise_psk: None, room: String::new(), ha_device_id: "test-device".into(),
             }],
             onnx_runtime: std::env::var("ZORAM_ONNX_RUNTIME").unwrap(),
             vad_model: root.join("silero_vad_v4.onnx").display().to_string(),

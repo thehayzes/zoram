@@ -57,6 +57,8 @@ pub struct SatelliteConfig {
     pub noise_psk: Option<String>,
     #[serde(default)]
     pub room: String,
+    #[serde(default)]
+    pub ha_device_id: String,
 }
 
 fn default_stt() -> String { "sherpa".into() }
@@ -376,7 +378,7 @@ mod tests {
             ha_token: "home-secret".into(),
             satellites: vec![SatelliteConfig {
                 name: "Living room".into(), host: "192.0.2.10".into(), port: 6053,
-                noise_psk: Some("satellite-secret".into()), room: "living".into(),
+                noise_psk: Some("satellite-secret".into()), room: "living".into(), ha_device_id: String::new(),
             }],
             ..VoiceConfig::default()
         }
@@ -457,7 +459,7 @@ room = "living_room"
         let mut config = example();
         config.satellites.push(SatelliteConfig {
             name: "living ROOM".into(), host: "192.0.2.11".into(), port: 6053,
-            noise_psk: None, room: String::new(),
+            noise_psk: None, room: String::new(), ha_device_id: String::new(),
         });
         assert!(save_with_store(&path, &config, &store).is_err());
         config.satellites.pop();

@@ -69,6 +69,7 @@ pub async fn run_utterance(
     router: &mut impl Router,
     tts: &mut impl Tts,
 ) -> Result<()> {
+    vad.reset().await.context("reset voice activity detector")?;
     let mut capture = UtteranceCapture::default();
     let samples = loop {
         let frame = tokio::time::timeout(AUDIO_TIMEOUT, input.recv()).await
@@ -119,6 +120,10 @@ mod tests {
     struct MockStt;
     struct MockRouter;
     struct MockTts;
+    struct StatefulVad {
+        stale: bool,
+        resets: usize,
+    }
     #[derive(Clone)]
     struct CountingTts(Arc<AtomicUsize>);
 
@@ -153,6 +158,22 @@ mod tests {
     impl Vad for SpeechVad {
         async fn is_speech(&mut self, samples: &[i16]) -> Result<bool> {
             Ok(samples.iter().any(|sample| *sample != 0))
+        }
+    }
+    #[async_trait::async_trait]
+    impl Vad for StatefulVad {
+        async fn reset(&mut self) -> Result<()> {
+            self.stale = false;
+            self.resets += 1;
+            Ok(())
+        }
+
+        async fn is_speech(&mut self, _: &[i16]) -> Result<bool> {
+            if self.stale {
+                bail!("VAD retained state from the previous turn");
+            }
+            self.stale = true;
+            Ok(true)
         }
     }
     #[async_trait::async_trait]
@@ -205,5 +226,19 @@ mod tests {
         input_tx.send(AudioInput::End).await.unwrap();
         assert!(matches!(event_rx.recv().await, Some(PipelineEvent::NoSpeech)));
         task.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn resets_vad_between_utterances() {
+        let mut vad = StatefulVad { stale: true, resets: 0 };
+        for _ in 0..2 {
+            let (input_tx, input_rx) = mpsc::channel(2);
+            let (event_tx, mut event_rx) = mpsc::channel(4);
+            input_tx.send(AudioInput::Pcm(vec![1; 1024])).await.unwrap();
+            input_tx.send(AudioInput::End).await.unwrap();
+            run_utterance(input_rx, event_tx, &mut vad, &mut MockStt, &mut MockRouter, &mut MockTts).await.unwrap();
+            assert!(matches!(event_rx.recv().await, Some(PipelineEvent::CaptureEnded)));
+        }
+        assert_eq!(vad.resets, 2);
     }
 }

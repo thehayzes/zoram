@@ -47,6 +47,16 @@ and continuation flag in the ESPHome intent-end event. A new or cancelled turn
 does not reuse a pending conversation. This behavior is tested with a simulated
 satellite, not on physical hardware.
 
+Wake-word detection must run on the satellite (for example, microWakeWord on a
+Voice PE); server-side wake-word requests are rejected. The room label is not
+sent to Home Assistant. For room-aware commands, optionally enter the Home
+Assistant device ID of the corresponding registered device in each satellite's
+settings and assign that device to an area in Home Assistant. Without a device
+ID, specify the room in commands.
+Voice timers and unsolicited announcements are not yet supported by this host:
+Home Assistant's built-in voice satellite connection and timer delivery cannot
+simply be assumed to work while Zoram owns the voice-assistant subscription.
+
 The feature-gated host supervisor runs a separate reconnecting session per
 satellite and owns the shared clip server. Its engine factory recreates
 per-stream VAD and router state on reconnect; callers must share resident

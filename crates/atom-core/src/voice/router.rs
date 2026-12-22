@@ -13,6 +13,7 @@ pub struct HomeAssistantRouter<R> {
     client: reqwest::Client,
     endpoint: reqwest::Url,
     token: String,
+    device_id: Option<String>,
     conversation_id: Option<String>,
     empty_action_ack: Option<String>,
     fallback: R,
@@ -45,6 +46,7 @@ impl<R> HomeAssistantRouter<R> {
             client,
             endpoint,
             token: token.trim().to_owned(),
+            device_id: None,
             conversation_id: None,
             empty_action_ack: None,
             fallback,
@@ -56,11 +58,19 @@ impl<R> HomeAssistantRouter<R> {
         self
     }
 
+    pub fn with_device_id(mut self, device_id: &str) -> Self {
+        self.device_id = (!device_id.trim().is_empty()).then(|| device_id.trim().to_owned());
+        self
+    }
+
     async fn process(&mut self, transcript: &str) -> Result<Option<String>> {
         let mut body = json!({
             "text": transcript,
             "agent_id": "conversation.home_assistant",
         });
+        if let Some(device_id) = &self.device_id {
+            body["device_id"] = Value::String(device_id.clone());
+        }
         if let Some(id) = &self.conversation_id {
             body["conversation_id"] = Value::String(id.clone());
         }
@@ -216,6 +226,20 @@ mod tests {
         assert_eq!(requests[1]["conversation_id"], "conversation-one");
         assert_eq!(requests[0]["agent_id"], "conversation.home_assistant");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn sends_the_configured_satellite_device_id() {
+        let (url, server) = mock_server(vec![reply("action_done", "Done"), reply("action_done", "Done")]).await;
+        let mut kitchen = HomeAssistantRouter::new(&url, "test-token", Fallback(Arc::new(AtomicUsize::new(0))))
+            .unwrap().with_device_id(" kitchen-device ");
+        let mut unconfigured = HomeAssistantRouter::new(&url, "test-token", Fallback(Arc::new(AtomicUsize::new(0))))
+            .unwrap().with_device_id(" ");
+        kitchen.route("Turn on the lights").await.unwrap();
+        unconfigured.route("Turn on the lights").await.unwrap();
+        let requests = server.await.unwrap();
+        assert_eq!(requests[0]["device_id"], "kitchen-device");
+        assert!(requests[1].get("device_id").is_none());
     }
 
     #[tokio::test]

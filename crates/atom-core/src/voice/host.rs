@@ -151,7 +151,7 @@ mod tests {
             http_bind: "127.0.0.1:0".into(),
             satellites: vec![SatelliteConfig {
                 name: "Kitchen".into(), host: "127.0.0.1".into(), port,
-                noise_psk: None, room: "kitchen".into(),
+                noise_psk: None, room: "kitchen".into(), ha_device_id: String::new(),
             }],
             ..VoiceConfig::default()
         };
@@ -187,7 +187,7 @@ mod tests {
         });
         let satellite = |name: &str| SatelliteConfig {
             name: name.into(), host: "127.0.0.1".into(), port,
-            noise_psk: None, room: String::new(),
+            noise_psk: None, room: String::new(), ha_device_id: String::new(),
         };
         let config = VoiceConfig {
             http_bind: "127.0.0.1:0".into(),

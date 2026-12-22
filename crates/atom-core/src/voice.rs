@@ -38,6 +38,10 @@ use {
 
 #[async_trait::async_trait]
 pub trait Vad: Send + Sync {
+    async fn reset(&mut self) -> Result<()> {
+        Ok(())
+    }
+
     async fn is_speech(&mut self, samples: &[i16]) -> Result<bool>;
 }
 
@@ -549,7 +553,7 @@ mod tests {
         });
         let satellite = crate::voice_config::SatelliteConfig {
             name: "test".into(), host: "127.0.0.1".into(), port,
-            noise_psk: None, room: String::new(),
+            noise_psk: None, room: String::new(), ha_device_id: String::new(),
         };
         let mut client = connect_satellite(&satellite).await.unwrap();
         assert_eq!(client.receive().await.unwrap().0, 7);
@@ -667,6 +671,7 @@ mod tests {
             name: "test".into(), host: "127.0.0.1".into(), port,
             noise_psk: Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
             room: String::new(),
+            ha_device_id: String::new(),
         };
         let mut client = connect_satellite(&satellite).await.expect("Noise connection failed");
         sent_rx.await.unwrap();
@@ -696,7 +701,7 @@ mod tests {
         });
         let satellite = crate::voice_config::SatelliteConfig {
             name: "test".into(), host: "127.0.0.1".into(), port,
-            noise_psk: None, room: String::new(),
+            noise_psk: None, room: String::new(), ha_device_id: String::new(),
         };
         let config = crate::voice_config::VoiceConfig {
             satellites: vec![satellite], ..Default::default()

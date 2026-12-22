@@ -206,6 +206,8 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
         ui.text_edit_singleline(&mut editor.satellite_port);
         ui.label("Room");
         ui.text_edit_singleline(&mut editor.satellite_room);
+        ui.label("Home Assistant device ID (optional, for room context)");
+        ui.text_edit_singleline(&mut editor.satellite_ha_device_id);
         ui.label("Noise PSK (leave empty for plaintext)");
         ui.add(egui::TextEdit::singleline(&mut editor.satellite_psk).password(true));
         let mut save = false;
@@ -233,6 +235,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
                     port,
                     noise_psk: (!editor.satellite_psk.trim().is_empty()).then(|| editor.satellite_psk.trim().to_owned()),
                     room: editor.satellite_room.trim().to_owned(),
+                    ha_device_id: editor.satellite_ha_device_id.trim().to_owned(),
                 };
                 if let Some(index) = editor.index {
                     app.voice_config.satellites[index] = satellite;
@@ -269,6 +272,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
             satellite_host: satellite.host.clone(),
             satellite_port: satellite.port.to_string(),
             satellite_room: satellite.room.clone(),
+            satellite_ha_device_id: satellite.ha_device_id.clone(),
             satellite_psk: satellite.noise_psk.clone().unwrap_or_default(),
         });
     } else if let Some(index) = remove {

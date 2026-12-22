@@ -465,7 +465,7 @@ mod tests {
         });
         let satellite = crate::voice_config::SatelliteConfig {
             name: "test".into(), host: "127.0.0.1".into(), port,
-            noise_psk: None, room: String::new(),
+            noise_psk: None, room: String::new(), ha_device_id: String::new(),
         };
         let result = tokio::time::timeout(
             Duration::from_secs(60),
@@ -658,6 +658,7 @@ mod tests {
             port,
             noise_psk: None,
             room: String::new(),
+            ha_device_id: String::new(),
         };
         let result = tokio::time::timeout(
             Duration::from_secs(30),
@@ -726,6 +727,7 @@ mod tests {
             port,
             noise_psk: None,
             room: String::new(),
+            ha_device_id: String::new(),
         };
         tokio::time::timeout(
             Duration::from_secs(10),
