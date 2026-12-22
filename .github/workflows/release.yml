@@ -16,7 +16,25 @@ env:
   ZORAM_GOOGLE_CLIENT_SECRET: ${{ secrets.ZORAM_GOOGLE_CLIENT_SECRET }}
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Android release signing is configured
+        env:
+          ZORAM_ANDROID_KEYSTORE_BASE64: ${{ secrets.ZORAM_ANDROID_KEYSTORE_BASE64 }}
+          ZORAM_ANDROID_STORE_PASSWORD: ${{ secrets.ZORAM_ANDROID_STORE_PASSWORD }}
+          ZORAM_ANDROID_KEY_ALIAS: ${{ secrets.ZORAM_ANDROID_KEY_ALIAS }}
+          ZORAM_ANDROID_KEY_PASSWORD: ${{ secrets.ZORAM_ANDROID_KEY_PASSWORD }}
+        run: |
+          for name in ZORAM_ANDROID_KEYSTORE_BASE64 ZORAM_ANDROID_STORE_PASSWORD ZORAM_ANDROID_KEY_ALIAS ZORAM_ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required Android release secret: $name" >&2
+              exit 1
+            fi
+          done
+
   windows:
+    needs: preflight
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +52,7 @@ jobs:
           path: dist/*.exe
 
   linux:
+    needs: preflight
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +73,7 @@ jobs:
           path: dist/*.deb
 
   macos:
+    needs: preflight
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +90,7 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: preflight
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
