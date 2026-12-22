@@ -23,7 +23,7 @@ const TOOL_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_sec
 
 type History = Arc<Mutex<Vec<Message>>>;
 /// Answer channel for the approval request the current turn is waiting on.
-type Approval = Arc<Mutex<Option<oneshot::Sender<bool>>>>;
+type Approval = Arc<Mutex<Option<(uuid::Uuid, oneshot::Sender<bool>)>>>;
 type Turn = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A front end's connection to the agent running on its own thread.
@@ -317,8 +317,10 @@ impl Agent {
                 let (client, slot, emitter) = (self.client.clone(), self.update.clone(), self.emitter.clone());
                 tokio::spawn(async move { report_update_check(&client, &slot, &emitter, true).await });
             }
-            Command::Approve(allowed) => {
-                if let Some(answer) = self.approval.lock().unwrap().take() {
+            Command::Approve { id, allowed } => {
+                let mut pending = self.approval.lock().unwrap();
+                if pending.as_ref().is_some_and(|(current, _)| *current == id) {
+                    let (_, answer) = pending.take().expect("matching approval exists");
                     let _ = answer.send(allowed);
                 }
             }
@@ -528,8 +530,9 @@ async fn run_turn(
             let allowed = match tools.approval_prompt(name, &call.function.arguments) {
                 Some(prompt) => {
                     let (answer, response) = oneshot::channel();
-                    *approval.lock().unwrap() = Some(answer);
-                    emitter.emit(Event::Approval(prompt));
+                    let id = uuid::Uuid::new_v4();
+                    *approval.lock().unwrap() = Some((id, answer));
+                    emitter.emit(Event::Approval { id, prompt });
                     response.await.unwrap_or(false)
                 }
                 None => true,

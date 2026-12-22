@@ -54,7 +54,7 @@ pub struct AtomApp {
     editor: Option<integrations::Editor>,
     confirm_delete: Option<Uuid>,
     /// An action the model wants to take, waiting for the user to allow or deny it.
-    approval: Option<String>,
+    approval: Option<(uuid::Uuid, String)>,
     /// Version of a newer release that can be installed.
     update: Option<String>,
     updating: bool,
@@ -153,8 +153,8 @@ impl AtomApp {
                     tray::QUITTING.store(true, Ordering::SeqCst);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
-                Event::Approval(prompt) => {
-                    self.approval = Some(prompt);
+                Event::Approval { id, prompt } => {
+                    self.approval = Some((id, prompt));
                     self.view = View::Chat;
                     // The window may be hidden in the tray; the user has to see this.
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));

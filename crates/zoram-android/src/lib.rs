@@ -81,7 +81,7 @@ fn event(event: Event) -> Value {
         Event::Error(text) => json!({"type":"error", "text":text}),
         Event::Cleared => json!({"type":"cleared"}),
         Event::ToolCall(text) => json!({"type":"tool", "text":text}),
-        Event::Approval(text) => json!({"type":"approval", "text":text}),
+        Event::Approval { id, prompt } => json!({"type":"approval", "id":id, "text":prompt}),
         Event::Integrations(statuses) => json!({"type":"integrations", "statuses":statuses.into_iter().map(|status| {
             let text = match status.state {
                 State::Disabled => "Disabled".into(),
@@ -250,7 +250,12 @@ fn request(value: Value) -> Result<Value, String> {
         "send" => { app.agent.send(Command::Send(required(&value, "text")?.to_owned())); Ok(json!({})) }
         "cancel" => { app.agent.send(Command::Cancel); Ok(json!({})) }
         "clear" => { app.agent.send(Command::Clear); Ok(json!({})) }
-        "approve" => { app.agent.send(Command::Approve(value["allowed"].as_bool().ok_or("Missing approval")?)); Ok(json!({})) }
+        "approve" => {
+            let id = uuid::Uuid::parse_str(required(&value, "id")?).map_err(|e| e.to_string())?;
+            let allowed = value["allowed"].as_bool().ok_or("Missing approval")?;
+            app.agent.send(Command::Approve { id, allowed });
+            Ok(json!({}))
+        }
         "search_registry" => {
             app.agent.send(Command::SearchRegistry(required(&value, "query")?.to_owned()));
             Ok(json!({}))
@@ -312,6 +317,14 @@ mod tests {
     fn missing_required_request_fields_are_errors() {
         assert!(request(json!({})).unwrap_err().contains("action"));
         assert!(required(&json!({"text": 1}), "text").is_err());
+    }
+
+    #[test]
+    fn approval_event_includes_its_request_id() {
+        let id = uuid::Uuid::new_v4();
+        let value = event(Event::Approval { id, prompt: "Allow?".into() });
+        assert_eq!(value["id"], id.to_string());
+        assert_eq!(value["text"], "Allow?");
     }
 
     #[test]

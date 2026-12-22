@@ -5,7 +5,7 @@ use eframe::egui;
 pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
     egui::Panel::bottom("input").show(ui, |ui| {
         ui.add_space(6.0);
-        if let Some(prompt) = app.approval.clone() {
+        if let Some((id, prompt)) = app.approval.clone() {
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.colored_label(theme::WARN, "Zoram wants to:");
@@ -15,11 +15,11 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
                 ui.horizontal(|ui| {
                     if ui.button("Allow").clicked() {
                         app.approval = None;
-                        app.agent.send(Command::Approve(true));
+                        app.agent.send(Command::Approve { id, allowed: true });
                     }
                     if ui.button("Deny").clicked() {
                         app.approval = None;
-                        app.agent.send(Command::Approve(false));
+                        app.agent.send(Command::Approve { id, allowed: false });
                     }
                 });
             });

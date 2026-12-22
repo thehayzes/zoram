@@ -76,7 +76,7 @@ pub enum Command {
     SignInIntegration { id: uuid::Uuid, attempt: uuid::Uuid },
     CancelIntegrationSignIn { id: uuid::Uuid, attempt: uuid::Uuid },
     /// The user's answer to an [`Event::Approval`] request.
-    Approve(bool),
+    Approve { id: uuid::Uuid, allowed: bool },
     /// Download and install the update announced by [`Event::UpdateAvailable`].
     InstallUpdate,
     /// Look for a new release now and report the result with [`Event::UpdateStatus`].
@@ -100,7 +100,7 @@ pub enum Event {
     IntegrationsRestored { integrations: Vec<Integration>, error: String },
     /// The model wants to do something that needs the user's permission
     /// (text describing it). The turn waits for [`Command::Approve`].
-    Approval(String),
+    Approval { id: uuid::Uuid, prompt: String },
     /// A newer release exists (its version).
     UpdateAvailable(String),
     /// Result of a check or installation that the user should read.

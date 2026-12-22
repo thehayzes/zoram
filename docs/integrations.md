@@ -19,7 +19,9 @@ adds a bundled curated catalog and official MCP Registry search.
   `Needs reconnect`, where browser sign-in is available.
 - MCP calls require approval by default when their server marks them destructive
   or supplies no annotations. Users can opt out for an individual integration.
-  Annotations are server claims, not a guarantee that a tool is safe.
+  Annotations are server claims, not a guarantee that a tool is safe. Approval
+  responses are tied to the specific request, so an old prompt cannot approve
+  a later action.
 - MCP tool-list change notifications invalidate active tools and reconnect the
   integrations to refresh their definitions and approval requirements. A turn in
   progress is stopped because it may be using outdated definitions; actions

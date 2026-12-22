@@ -48,6 +48,7 @@ public class MainActivity extends Activity {
     private TextView status;
     private TextView voiceStatus;
     private Button send;
+    private AlertDialog approvalDialog;
     private static boolean running;
     private String screen = "";
 
@@ -234,10 +235,12 @@ public class MainActivity extends Activity {
                 }
                 break;
             case "done":
+                dismissApproval();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
                 break;
             case "error":
+                dismissApproval();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
                 showError(event.optString("text"));
@@ -246,14 +249,18 @@ public class MainActivity extends Activity {
                 if ("chat".equals(screen)) status.setText("Using " + event.optString("text") + "...");
                 break;
             case "cleared":
+                dismissApproval();
                 messages.clear();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); renderChat(); }
                 break;
             case "approval":
-                new AlertDialog.Builder(this).setTitle("Allow action?").setMessage(event.optString("text"))
-                        .setCancelable(false).setNegativeButton("Deny", (d, w) -> invoke(object("action", "approve", "allowed", false)))
-                        .setPositiveButton("Allow", (d, w) -> invoke(object("action", "approve", "allowed", true))).show();
+                String approvalId = event.getString("id");
+                dismissApproval();
+                approvalDialog = new AlertDialog.Builder(this).setTitle("Allow action?").setMessage(event.optString("text"))
+                        .setCancelable(false).setNegativeButton("Deny", (d, w) -> invoke(object("action", "approve", "id", approvalId, "allowed", false)))
+                        .setPositiveButton("Allow", (d, w) -> invoke(object("action", "approve", "id", approvalId, "allowed", true))).create();
+                approvalDialog.show();
                 break;
             case "integrations":
                 JSONArray items = event.getJSONArray("statuses");
@@ -558,6 +565,13 @@ public class MainActivity extends Activity {
         try { call(request); return true; }
         catch (Exception e) { showError(e.getMessage()); return false; }
     }
+    private void dismissApproval() {
+        if (approvalDialog != null) {
+            approvalDialog.dismiss();
+            approvalDialog = null;
+        }
+    }
+
     private void showError(String message) {
         new AlertDialog.Builder(this).setTitle("Zoram").setMessage(message)
                 .setPositiveButton("OK", null).show();

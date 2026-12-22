@@ -107,7 +107,7 @@ fn model_tool_call_reaches_home_assistant() {
             Some(Event::Done) => done = true,
             Some(Event::Error(error)) => panic!("agent error: {error}"),
             Some(Event::Cleared) => {}
-            Some(Event::Approval(_)) => panic!("Home Assistant must not ask for approval"),
+            Some(Event::Approval { .. }) => panic!("Home Assistant must not ask for approval"),
             Some(Event::UpdateAvailable(_) | Event::Updating | Event::UpdateFailed(_) | Event::Restart | Event::IntegrationsRestored { .. } | Event::IntegrationSignInUrl { .. } | Event::IntegrationSignInCode { .. } | Event::UpdateStatus(_) | Event::IntegrationSignInFinished { .. } | Event::VoiceStatus { .. } | Event::RegistryResults(..) | Event::RegistryError(_)) => {}
             None => std::thread::sleep(Duration::from_millis(10)),
         }
@@ -174,9 +174,9 @@ fn computer_turn(allow: bool) -> (String, String) {
                     sent = true;
                 }
             }
-            Some(Event::Approval(text)) => {
+            Some(Event::Approval { id, prompt: text }) => {
                 prompt = text;
-                agent.send(Command::Approve(allow));
+                agent.send(Command::Approve { id, allowed: allow });
             }
             Some(Event::Delta(text)) => reply.push_str(&text),
             Some(Event::Done) => done = true,
@@ -364,6 +364,7 @@ fn changing_mcp_refreshes_tools(modern: bool) {
     let agent = atom_core::spawn(config, vec![integration], || {});
     let deadline = Instant::now() + Duration::from_secs(20);
     let (mut sent, mut cancelled, mut refreshed, mut retried, mut done) = (false, false, false, false, false);
+    let mut stale_approval = None;
     while Instant::now() < deadline && !done {
         match agent.try_recv() {
             Some(Event::Integrations(statuses)) => {
@@ -376,14 +377,19 @@ fn changing_mcp_refreshes_tools(modern: bool) {
                     agent.send(Command::Send("delete it again".into()));
                 }
             }
-            Some(Event::Approval(_)) if !cancelled => {
+            Some(Event::Approval { id, .. }) if !cancelled => {
+                stale_approval = Some(id);
                 changed.store(true, Ordering::SeqCst);
                 notify.notify_one();
             }
-            Some(Event::Approval(_)) => agent.send(Command::Approve(true)),
+            Some(Event::Approval { id, .. }) => {
+                agent.send(Command::Approve { id: stale_approval.unwrap(), allowed: true });
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(calls.lock().unwrap().is_empty(), "a stale approval authorized a new action");
+                agent.send(Command::Approve { id, allowed: true });
+            }
             Some(Event::Error(error)) if error.contains("changed its tools") => {
                 cancelled = true;
-                agent.send(Command::Approve(true));
             }
             Some(Event::Error(error)) => panic!("agent error: {error}"),
             Some(Event::Done) if retried => done = true,
@@ -436,12 +442,12 @@ fn mcp_approval_controls_actual_tool_execution() {
                         }
                     }
                 }
-                Some(Event::Approval(prompt)) => {
+                Some(Event::Approval { id, prompt }) => {
                     assert!(!prompted && expected_prompt, "unexpected approval: {prompt}");
                     assert!(prompt.contains("My Server") && prompt.contains("delete_item") && prompt.contains("example"), "{prompt}");
                     assert!(calls.lock().unwrap().is_empty(), "tool ran before approval");
                     prompted = true;
-                    agent.send(Command::Approve(answer));
+                    agent.send(Command::Approve { id, allowed: answer });
                 }
                 Some(Event::Delta(text)) => reply.push_str(&text),
                 Some(Event::Done) => done = true,
