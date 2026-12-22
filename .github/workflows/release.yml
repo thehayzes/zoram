@@ -98,9 +98,24 @@ jobs:
           unzip -q /tmp/gradle.zip -d /tmp
           cd android
           /tmp/gradle-8.10.2/bin/gradle wrapper --gradle-version 8.10.2 --distribution-type bin
+      - name: Prepare release signing
+        env:
+          ZORAM_ANDROID_KEYSTORE_BASE64: ${{ secrets.ZORAM_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          test -n "$ZORAM_ANDROID_KEYSTORE_BASE64" || { echo "Android release signing key is not configured." >&2; exit 1; }
+          printf '%s' "$ZORAM_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/zoram-release.jks"
       - name: Build APK
         working-directory: android
-        run: ./gradlew assembleRelease
+        env:
+          ZORAM_ANDROID_KEYSTORE: ${{ runner.temp }}/zoram-release.jks
+          ZORAM_ANDROID_STORE_PASSWORD: ${{ secrets.ZORAM_ANDROID_STORE_PASSWORD }}
+          ZORAM_ANDROID_KEY_ALIAS: ${{ secrets.ZORAM_ANDROID_KEY_ALIAS }}
+          ZORAM_ANDROID_KEY_PASSWORD: ${{ secrets.ZORAM_ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease -PzoramVersionCode="$GITHUB_RUN_NUMBER" -PzoramVersionName="${GITHUB_REF_NAME#v}"
+      - name: Remove release signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/zoram-release.jks"
       - uses: actions/upload-artifact@v4
         with:
           name: android

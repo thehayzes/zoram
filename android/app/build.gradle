@@ -2,6 +2,11 @@ plugins {
     id 'com.android.application'
 }
 
+def releaseStore = System.getenv('ZORAM_ANDROID_KEYSTORE')
+def releaseStorePassword = System.getenv('ZORAM_ANDROID_STORE_PASSWORD')
+def releaseKeyAlias = System.getenv('ZORAM_ANDROID_KEY_ALIAS')
+def releaseKeyPassword = System.getenv('ZORAM_ANDROID_KEY_PASSWORD')
+
 android {
     namespace 'com.thehayzes.zoram'
     compileSdk 35
@@ -10,8 +15,8 @@ android {
         applicationId 'com.thehayzes.zoram'
         minSdk 26
         targetSdk 34
-        versionCode 7
-        versionName '0.10.9'
+        versionCode providers.gradleProperty('zoramVersionCode').map { it.toInteger() }.getOrElse(7)
+        versionName providers.gradleProperty('zoramVersionName').getOrElse('0.10.9')
     }
 
     packagingOptions {
@@ -20,10 +25,29 @@ android {
         }
     }
 
+    signingConfigs {
+        release {
+            if (releaseStore) storeFile file(releaseStore)
+            storePassword releaseStorePassword
+            keyAlias releaseKeyAlias
+            keyPassword releaseKeyPassword
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name == 'preReleaseBuild') {
+        doFirst {
+            if (![releaseStore, releaseStorePassword, releaseKeyAlias, releaseKeyPassword].every { it }) {
+                throw new GradleException('Release signing requires ZORAM_ANDROID_KEYSTORE, ZORAM_ANDROID_STORE_PASSWORD, ZORAM_ANDROID_KEY_ALIAS, and ZORAM_ANDROID_KEY_PASSWORD.')
+            }
         }
     }
 }

@@ -63,6 +63,26 @@ jobs:
           # Keep the debug artifact on the default feature set until runtimes are packaged.
           ZORAM_VOICE_ONNX=0 bash android/build-native.sh
       - run: gradle -p android assembleDebug
+      - name: Verify release signing configuration
+        run: |
+          if gradle -p android :app:assembleRelease; then
+            echo "Release build unexpectedly succeeded without a signing key." >&2
+            exit 1
+          fi
+          keystore="$RUNNER_TEMP/zoram-ci-signing.jks"
+          trap 'rm -f -- "$keystore"' EXIT
+          keytool -genkeypair -keystore "$keystore" -storepass citestpass \
+            -keypass citestpass -alias citest -keyalg RSA -keysize 2048 \
+            -validity 1 -dname 'CN=Zoram CI' -noprompt
+          export ZORAM_ANDROID_KEYSTORE="$keystore"
+          export ZORAM_ANDROID_STORE_PASSWORD=citestpass
+          export ZORAM_ANDROID_KEY_ALIAS=citest
+          export ZORAM_ANDROID_KEY_PASSWORD=citestpass
+          gradle -p android :app:assembleRelease -PzoramVersionCode=42 -PzoramVersionName=1.2.3
+          expected="$(keytool -exportcert -keystore "$keystore" -storepass citestpass -alias citest | sha256sum | cut -d' ' -f1)"
+          actual="$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          test "$actual" = "$expected"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging android/app/build/outputs/apk/release/app-release.apk | grep "versionCode='42' versionName='1.2.3'"
       - uses: actions/upload-artifact@v4
         with:
           name: android-debug
