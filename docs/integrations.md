@@ -45,7 +45,7 @@ editing integrations until it is restarted after the store is repaired. On Andro
 integration settings and OAuth credentials are encrypted in app-private files using
 a non-exportable Android Keystore key; matching legacy plaintext records migrate
 when loaded. Android Keystore stores the encryption key, not arbitrary token data.
-Voice settings remain separate and are not yet protected by these changes.
+Voice credentials use the same platform protection.
 
 ## MCP authorization requirements
 

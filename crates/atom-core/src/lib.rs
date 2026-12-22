@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod catalog;
 pub mod config;
+mod credentials;
 pub mod integrations;
 pub mod llm;
 pub mod login;

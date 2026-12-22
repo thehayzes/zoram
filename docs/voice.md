@@ -62,7 +62,7 @@ ESPHome TTS events, but the live host does not yet start that session. Clip
 delivery is HTTP: use a trusted network, since anyone who obtains a URL before
 it expires can fetch that audio.
 
-Voice settings, including the Home Assistant token and satellite encryption
-keys, are stored in `voice.toml`, not the OS credential store. On Unix the file
-is restricted to the current user; on Android it is in app-private storage.
-Protect backups and access to this file.
+Home Assistant tokens and satellite encryption keys are kept outside `voice.toml`:
+desktop uses the OS credential store, and Android encrypts app-private files with
+a non-exportable Android Keystore key. Existing plaintext settings migrate when
+loaded; old backups may still contain secrets and should be protected.
