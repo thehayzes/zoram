@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = []
 voice = ["dep:axum", "dep:flacenc", "dep:hound", "dep:rubato", "dep:sherpa-rs"]
-integrations = ["dep:open", "dep:oauth2"]
+integrations = ["dep:open"]
 
 [dependencies]
 anyhow.workspace = true
@@ -37,7 +37,7 @@ rubato = { version = "0.16", optional = true }
 snow = "0.10"
 sherpa-rs = { version = "0.6.8", optional = true }
 open = { version = "5", optional = true }
-oauth2 = { version = "5", optional = true }
+oauth2 = "5"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 enigo = "0.6.1"

@@ -18,7 +18,9 @@ adds a bundled curated catalog and official MCP Registry search.
   search or as a custom remote server. On later failures, its reconnect button
   starts discovery. A **Use API key** form is available for failed HTTPS remote
   connections; it sends the key as a bearer token. A provider-specific key
-  creation link is not available for arbitrary Registry servers.
+  creation link is not available for arbitrary Registry servers. If this build
+  has no registered GitHub OAuth client, desktop GitHub setup offers a personal
+  access token instead.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
 - Android tracks each browser sign-in attempt, offers cancellation, and ignores
@@ -27,6 +29,7 @@ adds a bundled curated catalog and official MCP Registry search.
   and Android. Select the instance explicitly; mDNS announcements are not
   authenticated. Its advertised internal URL is used when available, otherwise
   the discovered address uses HTTP. HTTP does not protect credentials in transit.
+  Browser sign-in uses PKCE and checks the callback state before accepting it.
 - MCP calls require approval by default when their server marks them destructive
   or supplies no annotations. Users can opt out for an individual integration.
   Annotations are server claims, not a guarantee that a tool is safe. Approval

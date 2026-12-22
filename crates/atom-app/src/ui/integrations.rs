@@ -418,18 +418,17 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                             if ui.button("Cancel sign-in").clicked() {
                                 action = Some(Action::CancelSignIn(sign_in.id, sign_in.attempt));
                             }
-                            if integration.enabled && integration.can_enter_api_key()
-                                && matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect | State::Failed(_)))
-                                && ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new("Use API key")).clicked()
-                            {
-                                action = Some(Action::EnterApiKey(integration.id));
-                            }
                         } else {
                             let reconnect = matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect));
                             let label = if reconnect { "Reconnect" } else { "Sign in" };
                             if ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new(label)).clicked() {
                                 action = Some(Action::SignIn(integration.id));
                             }
+                        }
+                        if offers_api_key(integration, app.statuses.get(&integration.id))
+                            && ui.add_enabled(app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new("Use API key")).clicked()
+                        {
+                            action = Some(Action::EnterApiKey(integration.id));
                         }
                     }
                     if app.confirm_delete == Some(integration.id) {
@@ -583,13 +582,16 @@ fn prepare(name: &str, editor: &mut Editor, existing: &[Integration]) -> Option<
             })
         }
         Fields::Http { url, .. } if name == "GitHub" && atom_core::login::is_github_mcp(url) => {
-            Some(if atom_core::login::github_client_id().is_some() { Ok(()) } else {
-                Err("GitHub sign-in is not available in this build: it requires an OAuth app registered for Zoram, and this release was built without one.".into())
-            })
+            atom_core::login::github_client_id().map(|_| Ok(()))
         }
         Fields::HomeAssistant { .. } | Fields::OAuth { .. } if !name.starts_with("Custom") => Some(Ok(())),
         _ => None,
     }
+}
+
+fn offers_api_key(integration: &Integration, status: Option<&State>) -> bool {
+    integration.enabled && integration.can_enter_api_key()
+        && matches!(status, Some(State::NeedsReconnect | State::Failed(_)))
 }
 
 fn ready_to_sign_in(name: &str, existing: &[Integration]) -> bool {
@@ -937,6 +939,10 @@ fn editor_form(ui: &mut egui::Ui, app: &mut AtomApp) {
                         });
                     });
                 } else {
+                    if atom_core::login::is_github_mcp(url) {
+                        ui.label("Browser sign-in is unavailable in this build. Create a GitHub personal access token to connect.");
+                        ui.hyperlink_to("Create a GitHub token", "https://github.com/settings/personal-access-tokens");
+                    }
                     field(ui, "Bearer token", |ui| {
                         ui.add(egui::TextEdit::singleline(token).password(true).hint_text("optional"))
                     });
@@ -1161,5 +1167,20 @@ mod tests {
             *url = "http://example.com/private".into();
         }
         assert!(reopened.build().is_err());
+    }
+
+    #[test]
+    fn api_key_fallback_is_available_for_failed_public_https_connections() {
+        let mut integration = Integration::new("Service", Kind::McpHttp {
+            url: "https://example.com/mcp".into(), token: String::new(),
+        });
+        assert!(offers_api_key(&integration, Some(&State::NeedsReconnect)));
+        assert!(offers_api_key(&integration, Some(&State::Failed("unauthorized".into()))));
+        assert!(!offers_api_key(&integration, Some(&State::Connected { tools: 1 })));
+        integration.enabled = false;
+        assert!(!offers_api_key(&integration, Some(&State::NeedsReconnect)));
+        integration.enabled = true;
+        integration.private_url = true;
+        assert!(!offers_api_key(&integration, Some(&State::NeedsReconnect)));
     }
 }

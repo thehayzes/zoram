@@ -43,8 +43,8 @@ pub fn is_google_mcp(url: &str) -> bool {
     })).unwrap_or(false)
 }
 
-/// Waits for the browser to be redirected to `/callback`, returning its query string.
-async fn wait_for_callback(listener: TcpListener) -> Result<String> {
+/// Waits for a matching browser redirect, rejecting requests with an invalid state.
+async fn wait_for_callback(listener: TcpListener, state: &str) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(300), async {
         loop {
             let (mut socket, _) = listener.accept().await?;
@@ -69,6 +69,14 @@ async fn wait_for_callback(listener: TcpListener) -> Result<String> {
                 let _ = socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
                 continue;
             };
+            let params: Vec<_> = reqwest::Url::parse(&format!("http://localhost/?{query}"))?
+                .query_pairs().into_owned().collect();
+            if params.iter().filter(|(key, _)| key == "state").count() != 1
+                || !params.iter().any(|(key, value)| key == "state" && value == state)
+            {
+                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                continue;
+            }
             let body = "Signed in. You can close this tab and return to Zoram.";
             let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             let _ = socket.write_all(response.as_bytes()).await;
@@ -92,14 +100,17 @@ pub async fn home_assistant(url: &str, show_url: impl FnOnce(String)) -> Result<
     let client_id = format!("http://127.0.0.1:{port}/");
     let redirect = format!("http://127.0.0.1:{port}/callback");
     let state = Uuid::new_v4().to_string();
+    let (challenge, verifier) = oauth2::PkceCodeChallenge::new_random_sha256();
     let mut auth = reqwest::Url::parse(&format!("{base}/auth/authorize")).context("invalid Home Assistant URL")?;
     auth.query_pairs_mut()
         .append_pair("client_id", &client_id)
         .append_pair("redirect_uri", &redirect)
-        .append_pair("state", &state);
+        .append_pair("state", &state)
+        .append_pair("code_challenge", challenge.as_str())
+        .append_pair("code_challenge_method", "S256");
     show_url(auth.into());
 
-    let query = wait_for_callback(listener).await?;
+    let query = wait_for_callback(listener, &state).await?;
     let params: std::collections::HashMap<String, String> =
         reqwest::Url::parse(&format!("http://x/?{query}"))?.query_pairs().into_owned().collect();
     if params.get("state") != Some(&state) {
@@ -109,7 +120,8 @@ pub async fn home_assistant(url: &str, show_url: impl FnOnce(String)) -> Result<
 
     let token: Value = http
         .post(format!("{base}/auth/token"))
-        .form(&[("grant_type", "authorization_code"), ("code", code.as_str()), ("client_id", client_id.as_str())])
+        .form(&[("grant_type", "authorization_code"), ("code", code.as_str()), ("client_id", client_id.as_str()),
+            ("code_verifier", verifier.secret())])
         .send().await?
         .error_for_status().context("Home Assistant rejected the sign-in")?
         .json().await?;
@@ -218,10 +230,73 @@ mod tests {
     async fn callback_returns_the_query_and_ignores_other_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let task = tokio::spawn(wait_for_callback(listener));
+        let task = tokio::spawn(async move { wait_for_callback(listener, "xyz").await });
         let favicon = reqwest::get(format!("http://127.0.0.1:{port}/favicon.ico")).await.unwrap();
         assert_eq!(favicon.status().as_u16(), 404);
+        let bad = reqwest::get(format!("http://127.0.0.1:{port}/callback?code=abc&state=wrong")).await.unwrap();
+        assert_eq!(bad.status().as_u16(), 400);
         reqwest::get(format!("http://127.0.0.1:{port}/callback?code=abc&state=xyz")).await.unwrap();
         assert_eq!(task.await.unwrap().unwrap(), "code=abc&state=xyz");
+    }
+
+    #[tokio::test]
+    async fn home_assistant_sign_in_uses_pkce_through_token_exchange() {
+        use tokio_tungstenite::tungstenite::Message;
+
+        async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+            let mut bytes = Vec::new();
+            loop {
+                let mut chunk = [0; 1024];
+                let n = socket.read(&mut chunk).await.unwrap();
+                assert_ne!(n, 0);
+                bytes.extend_from_slice(&chunk[..n]);
+                if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&bytes[..end]).to_lowercase();
+                    let length = headers.lines().find_map(|line| line.strip_prefix("content-length: "))
+                        .map(|s| s.parse::<usize>().unwrap()).unwrap_or(0);
+                    if bytes.len() >= end + 4 + length {
+                        return String::from_utf8(bytes).unwrap();
+                    }
+                }
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut probe, _) = listener.accept().await.unwrap();
+            assert!(read_request(&mut probe).await.starts_with("GET /api/ "));
+            probe.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            let (mut exchange, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut exchange).await;
+            assert!(request.starts_with("POST /auth/token "));
+            let body = r#"{"access_token":"short-lived"}"#;
+            exchange.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(socket).await.unwrap();
+            ws.send(Message::text(r#"{"type":"auth_required"}"#)).await.unwrap();
+            let auth: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(auth["access_token"], "short-lived");
+            ws.send(Message::text(r#"{"type":"auth_ok"}"#)).await.unwrap();
+            let command: Value = serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(command["type"], "auth/long_lived_access_token");
+            ws.send(Message::text(r#"{"id":1,"success":true,"result":"long-lived"}"#)).await.unwrap();
+            request.split_once("\r\n\r\n").unwrap().1.to_owned()
+        });
+        let (url_tx, url_rx) = tokio::sync::oneshot::channel();
+        let login = tokio::spawn(async move { home_assistant(&base, |url| { url_tx.send(url).unwrap(); }).await });
+        let url = reqwest::Url::parse(&url_rx.await.unwrap()).unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(params["code_challenge_method"], "S256");
+        let mut callback = reqwest::Url::parse(&params["redirect_uri"]).unwrap();
+        callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", &params["state"]);
+        assert!(reqwest::get(callback).await.unwrap().status().is_success());
+        assert_eq!(login.await.unwrap().unwrap(), "long-lived");
+        let body = server.await.unwrap();
+        let form: std::collections::HashMap<_, _> = reqwest::Url::parse(&format!("http://localhost/?{body}"))
+            .unwrap().query_pairs().into_owned().collect();
+        assert_eq!(form["code"], "test-code");
+        let verifier = oauth2::PkceCodeVerifier::new(form["code_verifier"].clone());
+        assert_eq!(oauth2::PkceCodeChallenge::from_code_verifier_sha256(&verifier).as_str(), params["code_challenge"]);
     }
 }
