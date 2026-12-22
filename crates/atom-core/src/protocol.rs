@@ -73,6 +73,9 @@ pub enum Command {
     SetConfig(crate::Config),
     /// Restart satellite connections after voice settings have been saved.
     ReloadVoice,
+    /// Download the default voice models after the user requests installation.
+    InstallVoiceModels,
+    CancelVoiceModelInstall,
     SignInIntegration { id: uuid::Uuid, attempt: uuid::Uuid },
     CancelIntegrationSignIn { id: uuid::Uuid, attempt: uuid::Uuid },
     /// The user's answer to an [`Event::Approval`] request.
@@ -121,6 +124,8 @@ pub enum Event {
     IntegrationSignInFinished { id: uuid::Uuid, attempt: uuid::Uuid, result: Result<(), String> },
     /// A native voice satellite connection status.
     VoiceStatus { name: String, status: String },
+    VoiceModelInstallStatus { status: String, busy: bool },
+    VoiceModelsInstalled { vad_model: String, stt_model: String, tts_voice: String },
     RegistryResults(Vec<(String, Option<String>, Vec<String>)>),
     RegistryError(String),
     LocalServices { id: uuid::Uuid, kind: crate::discovery::DiscoveryKind, services: Vec<crate::discovery::LocalService> },

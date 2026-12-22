@@ -257,6 +257,10 @@ struct Agent {
     voice: Option<JoinHandle<()>>,
     #[cfg(feature = "voice-onnx")]
     voice_context: tokio::sync::watch::Sender<VoiceContext>,
+    #[cfg(feature = "voice-onnx")]
+    voice_model_install: Option<(uuid::Uuid, JoinHandle<()>)>,
+    #[cfg(feature = "voice-onnx")]
+    voice_model_done: UnboundedSender<(uuid::Uuid, crate::voice_config::VoiceConfig, Result<crate::voice_models::ModelPaths, String>)>,
     integrations: Vec<Integration>,
     emitter: Emitter,
     connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>)>,
@@ -272,6 +276,35 @@ impl Agent {
     #[cfg(feature = "voice-onnx")]
     fn update_voice_context(&self) {
         self.voice_context.send_replace((self.config.clone(), self.tools.clone()));
+    }
+
+    #[cfg(feature = "voice-onnx")]
+    fn install_voice_models(&mut self) {
+        if self.voice_model_install.is_some() {
+            return;
+        }
+        let prepare = || -> anyhow::Result<_> {
+            Ok((crate::voice_config::VoiceConfig::load()?, crate::voice_models::model_directory()?))
+        };
+        let (baseline, root) = match prepare() {
+            Ok(values) => values,
+            Err(error) => {
+                self.emitter.emit(Event::VoiceModelInstallStatus {
+                    status: format!("Could not start model installation: {error:#}"), busy: false,
+                });
+                return;
+            }
+        };
+        self.emitter.emit(Event::VoiceModelInstallStatus { status: "Preparing voice models...".into(), busy: true });
+        let id = uuid::Uuid::new_v4();
+        let (client, emitter, done) = (self.client.clone(), self.emitter.clone(), self.voice_model_done.clone());
+        let task = tokio::spawn(async move {
+            let result = crate::voice_models::install(&client, &root, |status| {
+                emitter.emit(Event::VoiceModelInstallStatus { status, busy: true });
+            }).await.map_err(|error| format!("{error:#}"));
+            let _ = done.send((id, baseline, result));
+        });
+        self.voice_model_install = Some((id, task));
     }
 
     async fn reload_voice(&mut self) {
@@ -433,6 +466,22 @@ impl Agent {
                 self.update_voice_context();
             }
             Command::ReloadVoice => self.reload_voice().await,
+            Command::InstallVoiceModels => {
+                #[cfg(feature = "voice-onnx")]
+                self.install_voice_models();
+                #[cfg(not(feature = "voice-onnx"))]
+                self.emitter.emit(Event::VoiceModelInstallStatus {
+                    status: "Voice model installation is not available in this build.".into(), busy: false,
+                });
+            }
+            Command::CancelVoiceModelInstall => {
+                #[cfg(feature = "voice-onnx")]
+                if let Some((_, task)) = self.voice_model_install.take() {
+                    task.abort();
+                    let _ = task.await;
+                    self.emitter.emit(Event::VoiceModelInstallStatus { status: "Voice model installation cancelled.".into(), busy: false });
+                }
+            }
             Command::SearchRegistry(query) => {
                 if let Some(task) = self.registry_search.take() {
                     task.abort();
@@ -561,6 +610,8 @@ async fn run(
     let (sign_in_done_tx, mut sign_in_done_rx) = unbounded_channel();
     #[cfg(feature = "voice-onnx")]
     let voice_context = tokio::sync::watch::channel((config.clone(), Arc::new(Tools::default()))).0;
+    #[cfg(feature = "voice-onnx")]
+    let (voice_model_done_tx, mut voice_model_done_rx) = unbounded_channel();
     let mut agent = Agent {
         config,
         client: reqwest::Client::new(),
@@ -576,6 +627,10 @@ async fn run(
         voice: None,
         #[cfg(feature = "voice-onnx")]
         voice_context,
+        #[cfg(feature = "voice-onnx")]
+        voice_model_install: None,
+        #[cfg(feature = "voice-onnx")]
+        voice_model_done: voice_model_done_tx,
         integrations,
         emitter,
         connected: connected_tx,
@@ -634,6 +689,30 @@ async fn run(
                 agent.reconnect();
             }
             Some(()) = install_done_rx.recv() => agent.installing = false,
+            #[cfg(feature = "voice-onnx")]
+            Some((id, baseline, result)) = voice_model_done_rx.recv() => {
+                if agent.voice_model_install.as_ref().is_some_and(|(current, _)| *current == id) {
+                    agent.voice_model_install = None;
+                    let result = result.and_then(|models| {
+                        crate::voice_config::VoiceConfig::apply_installed_models(&baseline, &models)
+                            .map_err(|error| format!("{error:#}"))
+                    });
+                    match result {
+                        Ok(config) => {
+                            agent.emitter.emit(Event::VoiceModelsInstalled {
+                                vad_model: config.vad_model, stt_model: config.stt_model, tts_voice: config.tts_voice,
+                            });
+                            agent.emitter.emit(Event::VoiceModelInstallStatus {
+                                status: "Voice models installed and selected.".into(), busy: false,
+                            });
+                            agent.reload_voice().await;
+                        }
+                        Err(error) => agent.emitter.emit(Event::VoiceModelInstallStatus {
+                            status: format!("Voice model installation failed: {error}"), busy: false,
+                        }),
+                    }
+                }
+            }
             Some((id, attempt, result)) = sign_in_done_rx.recv() => {
                 if agent.sign_ins.get(&id).is_some_and(|(current, _)| *current == attempt) {
                     agent.sign_ins.remove(&id);
@@ -662,6 +741,11 @@ async fn run(
         }
     }
     if let Some(task) = agent.voice.take() {
+        task.abort();
+        let _ = task.await;
+    }
+    #[cfg(feature = "voice-onnx")]
+    if let Some((_, task)) = agent.voice_model_install.take() {
         task.abort();
         let _ = task.await;
     }

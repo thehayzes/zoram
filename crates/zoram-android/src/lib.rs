@@ -101,6 +101,10 @@ fn event(event: Event) -> Value {
         Event::IntegrationSignInFinished { id, attempt, result } =>
             json!({"type":"signin_finished", "id":id.to_string(), "attempt":attempt.to_string(), "error":result.err()}),
         Event::VoiceStatus { name, status } => json!({"type":"voice_status", "name":name, "status":status}),
+        Event::VoiceModelInstallStatus { status, busy } =>
+            json!({"type":"voice_model_install_status", "status":status, "busy":busy}),
+        Event::VoiceModelsInstalled { vad_model, stt_model, tts_voice } =>
+            json!({"type":"voice_models_installed", "vad_model":vad_model, "stt_model":stt_model, "tts_voice":tts_voice}),
         Event::RegistryResults(results) => json!({"type":"registry_results", "results":results}),
         Event::RegistryError(error) => json!({"type":"registry_error", "text":error}),
         Event::LocalServices { id, kind, services } =>
@@ -189,6 +193,14 @@ fn request(value: Value) -> Result<Value, String> {
                 "ha_first": voice.ha_first,
                 "http_bind": voice.http_bind
             }))
+        }
+        "install_voice_models" => {
+            app.agent.send(Command::InstallVoiceModels);
+            Ok(json!({}))
+        }
+        "cancel_voice_model_install" => {
+            app.agent.send(Command::CancelVoiceModelInstall);
+            Ok(json!({}))
         }
         "save_voice" => {
             let voice_value = value["voice"].as_object().ok_or("Missing voice settings")?;

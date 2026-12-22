@@ -51,6 +51,8 @@ pub struct AtomApp {
     voice_load_error: Option<String>,
     voice_editor: Option<VoiceEditor>,
     voice_status: HashMap<String, String>,
+    voice_model_status: Option<String>,
+    voice_model_installing: bool,
     discovery_pending: Option<(Uuid, DiscoveryKind)>,
     local_services: Option<(DiscoveryKind, Vec<LocalService>)>,
     discovery_error: Option<(DiscoveryKind, String)>,
@@ -117,6 +119,8 @@ impl AtomApp {
             voice_load_error,
             voice_editor: None,
             voice_status: HashMap::new(),
+            voice_model_status: None,
+            voice_model_installing: false,
             discovery_pending: None,
             local_services: None,
             discovery_error: None,
@@ -222,6 +226,15 @@ impl AtomApp {
                 }
                 Event::VoiceStatus { name, status } => {
                     self.voice_status.insert(name, status);
+                }
+                Event::VoiceModelInstallStatus { status, busy } => {
+                    self.voice_model_status = Some(status);
+                    self.voice_model_installing = busy;
+                }
+                Event::VoiceModelsInstalled { vad_model, stt_model, tts_voice } => {
+                    self.voice_config.vad_model = vad_model;
+                    self.voice_config.stt_model = stt_model;
+                    self.voice_config.tts_voice = tts_voice;
                 }
                 Event::RegistryResults(results) => self.registry_results = results,
                 Event::RegistryError(error) => self.sign_in_error = Some(error),

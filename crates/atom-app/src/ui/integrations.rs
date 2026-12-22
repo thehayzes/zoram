@@ -112,6 +112,21 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     if let Some(status) = app.voice_status.get("Voice") {
         ui.weak(status);
     }
+    ui.weak("Default speech models download about 730 MB from Hugging Face and GitHub. See the voice documentation for licenses.");
+    if let Some(status) = &app.voice_model_status {
+        ui.label(status);
+    }
+    if app.voice_model_installing {
+        if ui.button("Cancel model download").clicked() {
+            app.agent.send(Command::CancelVoiceModelInstall);
+        }
+    } else if ui.add_enabled(
+        atom_core::voice::processing_available() && app.voice_load_error.is_none(),
+        egui::Button::new("Download default voice models"),
+    ).clicked() {
+        app.voice_model_installing = true;
+        app.agent.send(Command::InstallVoiceModels);
+    }
     if ui.add_enabled(app.discovery_pending.is_none(), egui::Button::new("Find satellites")).clicked() {
         app.discover_local(DiscoveryKind::EspHome);
     }
@@ -146,12 +161,14 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.label("HTTP audio bind address (trusted networks only)");
     ui.text_edit_singleline(&mut app.voice_config.onnx_runtime);
     ui.label("ONNX Runtime library path");
-    ui.text_edit_singleline(&mut app.voice_config.vad_model);
-    ui.label("Silero VAD model path");
-    ui.text_edit_singleline(&mut app.voice_config.stt_model);
-    ui.label("STT model directory");
-    ui.text_edit_singleline(&mut app.voice_config.tts_voice);
-    ui.label("Piper voice model path");
+    ui.add_enabled_ui(!app.voice_model_installing, |ui| {
+        ui.text_edit_singleline(&mut app.voice_config.vad_model);
+        ui.label("Silero VAD model path");
+        ui.text_edit_singleline(&mut app.voice_config.stt_model);
+        ui.label("STT model directory");
+        ui.text_edit_singleline(&mut app.voice_config.tts_voice);
+        ui.label("Piper voice model path");
+    });
     ui.text_edit_singleline(&mut app.voice_config.ha_url);
     ui.label("Home Assistant URL");
     ui.add(egui::TextEdit::singleline(&mut app.voice_config.ha_token).password(true));
@@ -241,7 +258,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
         app.voice_config.satellites.remove(index);
         app.voice_editor = None;
     }
-    if ui.add_enabled(app.voice_load_error.is_none(), egui::Button::new("Save voice settings")).clicked() {
+    if ui.add_enabled(app.voice_load_error.is_none() && !app.voice_model_installing, egui::Button::new("Save voice settings")).clicked() {
         match app.voice_config.save() {
             Ok(()) => {
                 app.voice_status.clear();

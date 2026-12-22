@@ -51,6 +51,11 @@ public class MainActivity extends Activity {
     private EditText composer;
     private TextView status;
     private TextView voiceStatus;
+    private TextView voiceModelStatus;
+    private EditText voiceVad, voiceStt, voiceTts;
+    private Button voiceModelDownload, voiceModelCancel, voiceSave;
+    private static boolean voiceModelInstalling;
+    private static String voiceModelMessage = "";
     private Button send;
     private AlertDialog approvalDialog;
     private AlertDialog discoveryDialog;
@@ -347,6 +352,18 @@ public class MainActivity extends Activity {
                     updateVoiceStatus();
                 }
                 break;
+            case "voice_model_install_status":
+                voiceModelInstalling = event.optBoolean("busy");
+                voiceModelMessage = event.optString("status");
+                if ("voice".equals(screen)) updateVoiceModelControls();
+                break;
+            case "voice_models_installed":
+                if ("voice".equals(screen)) {
+                    voiceVad.setText(event.optString("vad_model"));
+                    voiceStt.setText(event.optString("stt_model"));
+                    voiceTts.setText(event.optString("tts_voice"));
+                }
+                break;
             case "registry_results":
                 registryResults = event.getJSONArray("results");
                 if ("integrations".equals(screen)) showIntegrations();
@@ -442,6 +459,20 @@ public class MainActivity extends Activity {
             voiceStatus = label("", 14);
             updateVoiceStatus();
             form.addView(voiceStatus);
+            form.addView(label("Default speech models download about 730 MB from Hugging Face and GitHub. See the voice documentation for licenses.", 13));
+            voiceModelStatus = label(voiceModelMessage, 14);
+            form.addView(voiceModelStatus);
+            voiceModelDownload = button("Download default voice models", v -> {
+                if (invoke(object("action", "install_voice_models"))) {
+                    voiceModelInstalling = true;
+                    voiceModelMessage = "Preparing voice models...";
+                    updateVoiceModelControls();
+                }
+            });
+            voiceModelDownload.setTag(voice.optBoolean("processing_available"));
+            form.addView(voiceModelDownload);
+            voiceModelCancel = button("Cancel model download", v -> invoke(object("action", "cancel_voice_model_install")));
+            form.addView(voiceModelCancel);
             LinearLayout satelliteForms = column();
             form.addView(satelliteForms);
             ArrayList<VoiceSatelliteInputs> satellites = new ArrayList<>();
@@ -459,13 +490,16 @@ public class MainActivity extends Activity {
             EditText vad = field(form, "Silero VAD model path", voice.optString("vad_model"), false);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
             EditText tts = field(form, "Piper voice model path", voice.optString("tts_voice"), false);
+            voiceVad = vad;
+            voiceStt = stt;
+            voiceTts = tts;
             EditText haUrl = field(form, "Home Assistant URL", voice.optString("ha_url"), false);
             EditText haToken = field(form, "Home Assistant token", voice.optString("ha_token"), true);
             CheckBox haFirst = new CheckBox(this);
             haFirst.setText("Route matched intents through Home Assistant first");
             haFirst.setChecked(voice.optBoolean("ha_first", true));
             form.addView(haFirst);
-            form.addView(button("Save voice settings", v -> {
+            voiceSave = button("Save voice settings", v -> {
                 JSONArray updatedSatellites = new JSONArray();
                 for (VoiceSatelliteInputs satellite : satellites) {
                     updatedSatellites.put(object(
@@ -486,8 +520,19 @@ public class MainActivity extends Activity {
                     voiceStatuses.clear();
                     showChat();
                 }
-            }));
+            });
+            form.addView(voiceSave);
+            updateVoiceModelControls();
         } catch (Exception e) { showError(e.getMessage()); }
+    }
+    private void updateVoiceModelControls() {
+        voiceModelStatus.setText(voiceModelMessage);
+        voiceModelDownload.setEnabled(!voiceModelInstalling && Boolean.TRUE.equals(voiceModelDownload.getTag()));
+        voiceModelCancel.setEnabled(voiceModelInstalling);
+        voiceVad.setEnabled(!voiceModelInstalling);
+        voiceStt.setEnabled(!voiceModelInstalling);
+        voiceTts.setEnabled(!voiceModelInstalling);
+        voiceSave.setEnabled(!voiceModelInstalling);
     }
     private void updateVoiceStatus() {
         StringBuilder text = new StringBuilder();

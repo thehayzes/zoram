@@ -117,6 +117,16 @@ impl VoiceConfig {
         self.save_to(&Self::path()?)
     }
 
+    #[cfg(feature = "voice-onnx")]
+    pub(crate) fn apply_installed_models(
+        expected: &Self,
+        models: &crate::voice_models::ModelPaths,
+    ) -> Result<Self> {
+        let path = Self::path()?;
+        let _guard = VOICE_STORE_LOCK.lock().map_err(|_| anyhow::anyhow!("voice credential lock poisoned"))?;
+        apply_models_with_store(&path, expected, models, &PlatformVoiceStore)
+    }
+
     fn save_to(&self, path: &std::path::Path) -> anyhow::Result<()> {
         let _guard = VOICE_STORE_LOCK.lock().map_err(|_| anyhow::anyhow!("voice credential lock poisoned"))?;
         save_with_store(path, self, &PlatformVoiceStore)
@@ -282,6 +292,30 @@ fn load_with_store(path: &Path, store: &impl VoiceStore) -> Result<VoiceConfig> 
     Ok(config)
 }
 
+#[cfg(feature = "voice-onnx")]
+fn apply_models_with_store(
+    path: &Path,
+    expected: &VoiceConfig,
+    models: &crate::voice_models::ModelPaths,
+    store: &impl VoiceStore,
+) -> Result<VoiceConfig> {
+    let mut current = load_with_store(path, store)?;
+    if current.vad_model != expected.vad_model
+        || current.stt_model != expected.stt_model
+        || current.tts_voice != expected.tts_voice
+    {
+        bail!("voice model paths changed during download; downloaded files were not selected");
+    }
+    let path_string = |path: &Path| -> Result<String> {
+        Ok(path.to_str().context("voice model path is not valid UTF-8")?.to_owned())
+    };
+    current.vad_model = path_string(&models.vad)?;
+    current.stt_model = path_string(&models.stt)?;
+    current.tts_voice = path_string(&models.tts)?;
+    save_with_store(path, &current, store)?;
+    Ok(current)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +444,30 @@ room = "living_room"
         store.entries.lock().unwrap().clear();
         assert!(save_with_store(&path, &VoiceConfig::default(), &store).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(feature = "voice-onnx")]
+    #[test]
+    fn installing_models_preserves_other_changes_and_rejects_path_conflicts() {
+        let path = test_path();
+        let store = MemoryStore::default();
+        let initial = example();
+        save_with_store(&path, &initial, &store).unwrap();
+        let mut changed = initial.clone();
+        changed.ha_url = "http://example.test".into();
+        save_with_store(&path, &changed, &store).unwrap();
+        let models = crate::voice_models::ModelPaths {
+            vad: "vad.onnx".into(), stt: "parakeet".into(), tts: "piper.onnx".into(),
+        };
+        let installed = apply_models_with_store(&path, &initial, &models, &store).unwrap();
+        assert_eq!(installed.ha_url, changed.ha_url);
+        assert_eq!(installed.ha_token, changed.ha_token);
+        assert_eq!(installed.satellites, changed.satellites);
+        assert_eq!(installed.stt_model, "parakeet");
+        assert_eq!(load_with_store(&path, &store).unwrap(), installed);
+        assert!(apply_models_with_store(&path, &initial, &models, &store).is_err());
+        assert_eq!(load_with_store(&path, &store).unwrap(), installed);
         std::fs::remove_file(path).unwrap();
     }
 

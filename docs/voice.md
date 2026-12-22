@@ -77,6 +77,13 @@ In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS
 commands are not used by this engine.
+Alternatively, choose **Download default voice models** in desktop or Android
+voice settings. This explicitly downloads about 730 MB from GitHub and Hugging
+Face into the application's configuration directory, verifies each file's
+size and SHA-256, and selects the models only after all files pass verification.
+The download can be cancelled; verified files are reused when retried. The
+ONNX Runtime library must still be provided separately. The button is disabled
+in builds without `voice-onnx`.
 Use a compatible [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.24.2)
 library for the target platform. Tested model sources are
 [Silero v4](https://github.com/snakers4/silero-vad/tree/v4.0/files),
@@ -98,8 +105,8 @@ router and shares the application's approval queue.
 
 For media-player playback, the feature-gated clip server converts Piper's WAV
 output to FLAC with the pure-Rust `flacenc` encoder and serves bounded,
-short-lived clips at unguessable URLs. The isolated session sends the URL using
-ESPHome TTS events, but the live host does not yet start that session. Clip
+short-lived clips at unguessable URLs. The opt-in live host sends the URL using
+ESPHome TTS events. Clip
 delivery is HTTP: use a trusted network, since anyone who obtains a URL before
 it expires can fetch that audio. The default audio server binds all interfaces
 so remote satellites can reach it; restrict access with your firewall or set
