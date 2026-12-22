@@ -66,18 +66,21 @@ impl McpHandler {
         self
     }
 
-    fn invalidate_tools(&self) {
+    fn invalidate_tools(&self) -> bool {
         if let Some(active) = &self.active {
-            active.store(false, Ordering::Release);
+            active.swap(false, Ordering::AcqRel)
+        } else {
+            false
         }
     }
 }
 
 impl rmcp::ClientHandler for McpHandler {
     async fn on_tool_list_changed(&self, _context: rmcp::service::NotificationContext<RoleClient>) {
-        self.invalidate_tools();
-        if let Some(changes) = &self.tool_changes {
-            changes.notify_one();
+        if self.invalidate_tools() {
+            if let Some(changes) = &self.tool_changes {
+                changes.notify_one();
+            }
         }
     }
 }
@@ -134,20 +137,23 @@ impl McpConnection {
                 loop {
                     match subscription.next().await {
                         Ok(Some(ServerNotification::ToolListChangedNotification(_))) => {
-                            handler.invalidate_tools();
-                            changes.notify_one();
+                            if handler.invalidate_tools() {
+                                changes.notify_one();
+                            }
                         }
                         Ok(Some(_)) => {}
                         Ok(None) => {
                             tracing::warn!("MCP tool change subscription ended");
-                            handler.invalidate_tools();
-                            changes.notify_one();
+                            if handler.invalidate_tools() {
+                                changes.notify_one();
+                            }
                             break;
                         }
                         Err(_) => {
                             tracing::warn!("MCP tool change subscription failed; reconnecting");
-                            handler.invalidate_tools();
-                            changes.notify_one();
+                            if handler.invalidate_tools() {
+                                changes.notify_one();
+                            }
                             break;
                         }
                     }
@@ -256,6 +262,10 @@ impl Tools {
             .is_some_and(|active| active.load(Ordering::Acquire))
     }
 
+    pub(crate) fn is_available(&self, exposed: &str) -> bool {
+        self.details.get(exposed).is_some_and(|details| self.integration_is_active(details.integration_id))
+    }
+
     /// Compact local index used to select tools before including schemas in requests.
     pub fn tool_index(&self) -> &[ToolIndexEntry] {
         &self.index
@@ -360,7 +370,7 @@ impl Tools {
             return Output::text("Error: tool schema is unavailable");
         };
         if !self.integration_is_active(details.integration_id) {
-            return Output::text(format!("Error: tool `{exposed}` is no longer available"));
+            return Output::text(format!("Error: tool `{exposed}` changed and is unavailable until integrations refresh after this response. Do not retry this action automatically; tell the user."));
         }
         if let Err(error) = details.schema.load(&self.schema_cache) {
             tracing::warn!(tool = %exposed, %error, "refusing tool call without a valid cached schema");
@@ -1173,7 +1183,7 @@ if ([ConsoleProbe]::IsWindowVisible([ConsoleProbe]::GetConsoleWindow())) {
         McpHandler::default().for_integration(active).invalidate_tools();
 
         assert!(tools.voice_specs("turn on the light").unwrap().is_empty());
-        assert!(tools.call("home__turn_on", "{}").await.text.contains("no longer available"));
+        assert!(tools.call("home__turn_on", "{}").await.text.contains("unavailable until integrations refresh"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

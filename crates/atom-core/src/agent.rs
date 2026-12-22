@@ -82,7 +82,7 @@ impl Emitter {
 #[derive(Default)]
 struct Approvals {
     gate: tokio::sync::Mutex<()>,
-    active: Mutex<Option<(uuid::Uuid, oneshot::Sender<bool>)>>,
+    active: Mutex<Option<(uuid::Uuid, oneshot::Sender<bool>, Option<String>)>>,
 }
 
 struct ActiveApproval<'a> {
@@ -94,7 +94,7 @@ struct ActiveApproval<'a> {
 impl Drop for ActiveApproval<'_> {
     fn drop(&mut self) {
         let mut active = self.approvals.active.lock().unwrap();
-        if active.as_ref().is_some_and(|(id, _)| *id == self.id) {
+        if active.as_ref().is_some_and(|(id, _, _)| *id == self.id) {
             active.take();
         }
         drop(active);
@@ -103,11 +103,11 @@ impl Drop for ActiveApproval<'_> {
 }
 
 impl Approvals {
-    async fn request(&self, emitter: &Emitter, prompt: String) -> bool {
+    async fn request(&self, emitter: &Emitter, prompt: String, tool: Option<String>) -> bool {
         let _gate = self.gate.lock().await;
         let (answer, response) = oneshot::channel();
         let id = uuid::Uuid::new_v4();
-        *self.active.lock().unwrap() = Some((id, answer));
+        *self.active.lock().unwrap() = Some((id, answer, tool));
         let _active = ActiveApproval { approvals: self, emitter, id };
         emitter.emit(Event::Approval { id, prompt });
         response.await.unwrap_or(false)
@@ -115,10 +115,16 @@ impl Approvals {
 
     fn answer(&self, id: uuid::Uuid, allowed: bool) {
         let mut pending = self.active.lock().unwrap();
-        if pending.as_ref().is_some_and(|(current, _)| *current == id) {
-            let (_, answer) = pending.take().expect("matching approval exists");
+        if pending.as_ref().is_some_and(|(current, _, _)| *current == id) {
+            let (_, answer, _) = pending.take().expect("matching approval exists");
             let _ = answer.send(allowed);
         }
+    }
+
+    fn has_invalidated_tool(&self, tools: &Tools) -> bool {
+        self.active.lock().unwrap().as_ref()
+            .and_then(|(_, _, tool)| tool.as_deref())
+            .is_some_and(|tool| !tools.is_available(tool))
     }
 }
 
@@ -133,7 +139,7 @@ struct AgentVoiceApproval {
 #[async_trait::async_trait]
 impl crate::voice_llm::VoiceApproval for AgentVoiceApproval {
     async fn approve(&mut self, prompt: &str) -> anyhow::Result<bool> {
-        Ok(self.approvals.request(&self.emitter, prompt.to_owned()).await)
+        Ok(self.approvals.request(&self.emitter, prompt.to_owned(), None).await)
     }
 }
 
@@ -704,16 +710,13 @@ async fn run(
                 }
             }
             () = tool_changes.notified() => {
-                if agent.end_turn() {
+                if agent.approval.has_invalidated_tool(&agent.tools) && agent.end_turn() {
                     agent.emitter.emit(Event::Error("An integration changed its tools. The response was stopped; some actions may already have run, so review before retrying.".into()));
                 }
-                agent.tools = Arc::default();
-                #[cfg(feature = "voice-onnx")]
-                agent.update_voice_context();
                 refresh_pending = true;
                 tools_invalidated = true;
             }
-            () = tokio::time::sleep_until(next_refresh), if refresh_pending && agent.connecting.is_none() => {
+            () = tokio::time::sleep_until(next_refresh), if refresh_pending && agent.connecting.is_none() && agent.turn.is_none() => {
                 refresh_pending = false;
                 next_refresh = tokio::time::Instant::now() + TOOL_REFRESH_INTERVAL;
                 agent.reconnect();
@@ -876,7 +879,7 @@ async fn run_turn(
             let name = &call.function.name;
             let allowed = match tools.approval_prompt(name, &call.function.arguments) {
                 Some(prompt) => {
-                    approval.request(&emitter, prompt).await
+                    approval.request(&emitter, prompt, Some(name.clone())).await
                 }
                 None => true,
             };
@@ -1121,7 +1124,7 @@ mod tests {
         let emitter = Emitter { events, wake: Arc::new(|| {}) };
         let first = tokio::spawn({
             let (approvals, emitter) = (approvals.clone(), emitter.clone());
-            async move { approvals.request(&emitter, "first".into()).await }
+            async move { approvals.request(&emitter, "first".into(), None).await }
         });
         let first_id = match next_event(&receiver).await {
             Event::Approval { id, prompt } if prompt == "first" => id,
@@ -1129,7 +1132,7 @@ mod tests {
         };
         let second = tokio::spawn({
             let (approvals, emitter) = (approvals.clone(), emitter.clone());
-            async move { approvals.request(&emitter, "second".into()).await }
+            async move { approvals.request(&emitter, "second".into(), None).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         assert!(receiver.try_recv().is_err(), "second approval must wait");

@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/atom-core", "crates/atom-app", "crates/zoram-android"]
 
 [workspace.package]
-version = "0.10.10"
+version = "0.10.11"
 edition = "2021"
 license = "MIT"
 

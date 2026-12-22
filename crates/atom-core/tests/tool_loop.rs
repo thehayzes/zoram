@@ -252,6 +252,8 @@ async fn serve_mcp_model(listener: TcpListener, annotations: serde_json::Value, 
 async fn serve_changing_mcp(
     listener: TcpListener,
     modern: bool,
+    computer_model: bool,
+    change_on_call: bool,
     changed: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
     calls: Arc<Mutex<Vec<String>>>,
@@ -270,7 +272,12 @@ async fn serve_changing_mcp(
             }
             let response = if line.starts_with("POST /v1/chat/completions") {
                 if body.contains(r#""role":"tool""#) {
+                    if computer_model {
+                        assert!(body.contains("tool_change_test") && body.contains("exit code: 0"), "computer action did not complete: {body}");
+                    }
                     sse(&[r#"{"choices":[{"delta":{"content":"done"}}]}"#])
+                } else if computer_model {
+                    sse(&[r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"computer__run_command","arguments":"{\"command\":\"echo tool_change_test\"}"}}]}}]}"#])
                 } else {
                     sse(&[r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"changing__delete_item","arguments":"{}"}}]}}]}"#])
                 }
@@ -316,6 +323,11 @@ async fn serve_changing_mcp(
                     }
                     "tools/call" => {
                         calls.lock().unwrap().push(body);
+                        if change_on_call {
+                            changed.store(true, Ordering::SeqCst);
+                            notify.notify_one();
+                            tokio::time::sleep(Duration::from_millis(300)).await;
+                        }
                         Some(serde_json::json!({"content": [{"type": "text", "text": "ok"}]}))
                     }
                     _ => None,
@@ -352,7 +364,7 @@ fn changing_mcp_refreshes_tools(modern: bool) {
     let changed = Arc::new(AtomicBool::new(false));
     let notify = Arc::new(tokio::sync::Notify::new());
     let calls = Arc::new(Mutex::new(Vec::new()));
-    runtime.spawn(serve_changing_mcp(listener, modern, changed.clone(), notify.clone(), calls.clone()));
+    runtime.spawn(serve_changing_mcp(listener, modern, false, false, changed.clone(), notify.clone(), calls.clone()));
     let config = Config {
         base_url: format!("http://127.0.0.1:{port}/v1"),
         api_key: String::new(), model: "test".into(), system_prompt: "test".into(),
@@ -398,6 +410,95 @@ fn changing_mcp_refreshes_tools(modern: bool) {
     }
     assert!(sent && cancelled && refreshed && done, "sent={sent} cancelled={cancelled} refreshed={refreshed} done={done}");
     assert_eq!(calls.lock().unwrap().len(), 1, "the cancelled call must not execute");
+}
+
+#[cfg(not(target_os = "android"))]
+#[test]
+fn unrelated_tool_change_does_not_interrupt_computer_action() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let changed = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    runtime.spawn(serve_changing_mcp(listener, false, true, false, changed.clone(), notify.clone(), calls));
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+        api_key: String::new(), model: "test".into(), system_prompt: "test".into(),
+    };
+    let integration = Integration::new("Changing", Kind::McpHttp {
+        url: format!("http://127.0.0.1:{port}/mcp"), token: String::new(),
+    });
+    let id = integration.id;
+    let computer = Integration::new("Computer", Kind::Computer { confirm: true });
+    let agent = atom_core::spawn(config, vec![integration, computer], || {});
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut sent, mut approved, mut done, mut refreshed) = (false, false, false, false);
+    while Instant::now() < deadline && !(done && refreshed) {
+        match agent.try_recv() {
+            Some(Event::Integrations(statuses)) => {
+                if !sent && statuses.iter().any(|s| s.id == id && s.state == State::Connected { tools: 1 }) {
+                    sent = true;
+                    agent.send(Command::Send("run the command".into()));
+                } else if statuses.iter().any(|s| s.id == id && s.state == State::Connected { tools: 2 }) {
+                    assert!(done, "tools were reconnected while the response was running");
+                    refreshed = true;
+                }
+            }
+            Some(Event::Approval { id, .. }) => {
+                changed.store(true, Ordering::SeqCst);
+                notify.notify_one();
+                std::thread::sleep(Duration::from_millis(300));
+                agent.send(Command::Approve { id, allowed: true });
+                approved = true;
+            }
+            Some(Event::Done) => done = true,
+            Some(Event::Error(error)) => panic!("unrelated change interrupted the response: {error}"),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(sent && approved && done && refreshed, "sent={sent} approved={approved} done={done} refreshed={refreshed}");
+}
+
+#[test]
+fn tool_change_does_not_cancel_or_repeat_an_in_flight_action() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let changed = Arc::new(AtomicBool::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    runtime.spawn(serve_changing_mcp(listener, false, false, true, changed, notify, calls.clone()));
+    let config = Config {
+        base_url: format!("http://127.0.0.1:{port}/v1"),
+        api_key: String::new(), model: "test".into(), system_prompt: "test".into(),
+    };
+    let mut integration = Integration::new("Changing", Kind::McpHttp {
+        url: format!("http://127.0.0.1:{port}/mcp"), token: String::new(),
+    });
+    integration.confirm_destructive = false;
+    let id = integration.id;
+    let agent = atom_core::spawn(config, vec![integration], || {});
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut sent, mut done, mut refreshed) = (false, false, false);
+    while Instant::now() < deadline && !(done && refreshed) {
+        match agent.try_recv() {
+            Some(Event::Integrations(statuses)) => {
+                if !sent && statuses.iter().any(|s| s.id == id && s.state == State::Connected { tools: 1 }) {
+                    sent = true;
+                    agent.send(Command::Send("delete it".into()));
+                } else if statuses.iter().any(|s| s.id == id && s.state == State::Connected { tools: 2 }) {
+                    assert!(done, "tools were reconnected while the action was running");
+                    refreshed = true;
+                }
+            }
+            Some(Event::Done) => done = true,
+            Some(Event::Error(error)) => panic!("in-flight action was interrupted: {error}"),
+            _ => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    assert!(sent && done && refreshed, "sent={sent} done={done} refreshed={refreshed}");
+    assert_eq!(calls.lock().unwrap().len(), 1);
 }
 
 #[test]

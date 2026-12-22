@@ -80,12 +80,12 @@ adds a bundled curated catalog and official MCP Registry search.
   responses are tied to the specific request, so an old prompt cannot approve
   a later action. Simultaneous approval requests are shown one at a time; cancelling
   one request does not dismiss another.
-- MCP tool-list change notifications invalidate active tools and reconnect the
-  integrations to refresh their definitions and approval requirements. A turn in
-  progress is stopped because it may be using outdated definitions; actions
-  already executed cannot be undone. Changes are coalesced and refreshes are
-  rate-limited. Scoped tool-change subscriptions are used when required by the
-  negotiated MCP protocol.
+- MCP tool-list change notifications immediately invalidate that integration's
+  tools. An approval for an invalidated tool stops the turn; otherwise ongoing
+  work can finish, but calls to invalidated tools are rejected. Integrations
+  reconnect after the turn to refresh definitions and approval requirements.
+  Changes are coalesced and refreshes are rate-limited. Scoped tool-change
+  subscriptions are used when required by the negotiated MCP protocol.
 - A local index stores short tool descriptions and schema hashes separately from
   full schemas. The voice router loads only shortlisted schemas; chat still sees
   full descriptions. Cached entries alone do not create callable tool routes.
