@@ -118,7 +118,8 @@ public class MainActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         try {
-            call(object("action", "start", "path", getFilesDir().getAbsolutePath()));
+            call(object("action", "start", "path", getFilesDir().getAbsolutePath(),
+                    "native_lib_dir", getApplicationInfo().nativeLibraryDir));
             showChat();
             if (approvalRequestId != null) showApproval();
             handler.post(poll);
@@ -486,7 +487,7 @@ public class MainActivity extends Activity {
             form.addView(button("Find satellites", v -> discoverLocal("esp_home",
                     service -> addVoiceSatellite(satelliteForms, satellites, service))));
             EditText httpBind = field(form, "HTTP audio bind address (trusted networks only)", voice.optString("http_bind"), false);
-            EditText onnxRuntime = field(form, "ONNX Runtime library path", voice.optString("onnx_runtime"), false);
+            EditText onnxRuntime = field(form, "ONNX Runtime library path (optional if bundled)", voice.optString("onnx_runtime"), false);
             EditText vad = field(form, "Silero VAD model path", voice.optString("vad_model"), false);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
             EditText tts = field(form, "Piper voice model path", voice.optString("tts_voice"), false);

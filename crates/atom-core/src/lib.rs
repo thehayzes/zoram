@@ -34,6 +34,7 @@ pub mod android {
     use std::{path::PathBuf, sync::OnceLock};
 
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+    static NATIVE_LIB_DIR: OnceLock<PathBuf> = OnceLock::new();
     static SECURE_STORAGE: OnceLock<Box<dyn SecureStorage>> = OnceLock::new();
 
     pub trait SecureStorage: Send + Sync {
@@ -64,5 +65,17 @@ pub mod android {
 
     pub(crate) fn data_dir() -> Option<PathBuf> {
         DATA_DIR.get().cloned()
+    }
+
+    pub fn set_native_lib_dir(path: PathBuf) -> Result<(), PathBuf> {
+        if NATIVE_LIB_DIR.get().is_some_and(|existing| existing == &path) {
+            return Ok(());
+        }
+        NATIVE_LIB_DIR.set(path)
+    }
+
+    #[cfg(feature = "voice-onnx")]
+    pub(crate) fn native_lib_dir() -> Option<PathBuf> {
+        NATIVE_LIB_DIR.get().cloned()
     }
 }

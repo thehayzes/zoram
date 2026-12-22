@@ -190,10 +190,10 @@ async fn run_onnx_voice(
     emitter: Emitter,
 ) -> anyhow::Result<()> {
     use crate::voice::{run_with_engines, VoiceStages};
-    use crate::voice_onnx::{initialize_runtime, OnnxStt, OnnxTts, OnnxVad};
+    use crate::voice_onnx::{initialize_runtime, runtime_path, OnnxStt, OnnxTts, OnnxVad};
     if config.satellites.is_empty() { return Ok(()); }
     emitter.emit(Event::VoiceStatus { name: "Voice".into(), status: "Loading speech models".into() });
-    initialize_runtime(std::path::Path::new(&config.onnx_runtime))?;
+    initialize_runtime(&runtime_path(&config.onnx_runtime)?)?;
     let stt = OnnxStt::load(config.stt_model.clone().into()).await?;
     let tts = OnnxTts::load(config.tts_voice.clone().into()).await?;
     emitter.emit(Event::VoiceStatus { name: "Voice".into(), status: "Speech models ready".into() });

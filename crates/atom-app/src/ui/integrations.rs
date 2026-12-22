@@ -160,7 +160,7 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
     ui.text_edit_singleline(&mut app.voice_config.http_bind);
     ui.label("HTTP audio bind address (trusted networks only)");
     ui.text_edit_singleline(&mut app.voice_config.onnx_runtime);
-    ui.label("ONNX Runtime library path");
+    ui.label("ONNX Runtime library path (optional if bundled)");
     ui.add_enabled_ui(!app.voice_model_installing, |ui| {
         ui.text_edit_singleline(&mut app.voice_config.vad_model);
         ui.label("Silero VAD model path");

@@ -25,3 +25,21 @@ cargo build --locked --release -p zoram-android "${features[@]}" --target x86_64
 mkdir -p android/app/src/main/jniLibs/{arm64-v8a,x86_64}
 cp target/aarch64-linux-android/release/libzoram_android.so android/app/src/main/jniLibs/arm64-v8a/
 cp target/x86_64-linux-android/release/libzoram_android.so android/app/src/main/jniLibs/x86_64/
+
+if [[ "${ZORAM_VOICE_ONNX:-0}" == "1" ]]; then
+    archive="$(mktemp)"
+    trap 'rm -f -- "$archive" "$archive.arm64" "$archive.x86_64"' EXIT
+    curl --fail --location --retry 3 \
+        https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.24.2/onnxruntime-android-1.24.2.aar \
+        --output "$archive"
+    echo "bc461499a735653dff285a6a3477d28b9cfd119a09c7753eaf003426b577f223  $archive" | sha256sum --check
+    unzip -p "$archive" jni/arm64-v8a/libonnxruntime.so > "$archive.arm64"
+    unzip -p "$archive" jni/x86_64/libonnxruntime.so > "$archive.x86_64"
+    test -s "$archive.arm64"
+    test -s "$archive.x86_64"
+    cp "$archive.arm64" android/app/src/main/jniLibs/arm64-v8a/libonnxruntime.so
+    cp "$archive.x86_64" android/app/src/main/jniLibs/x86_64/libonnxruntime.so
+else
+    rm -f android/app/src/main/jniLibs/arm64-v8a/libonnxruntime.so \
+        android/app/src/main/jniLibs/x86_64/libonnxruntime.so
+fi

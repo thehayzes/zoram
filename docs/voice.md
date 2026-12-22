@@ -82,8 +82,11 @@ voice settings. This explicitly downloads about 730 MB from GitHub and Hugging
 Face into the application's configuration directory, verifies each file's
 size and SHA-256, and selects the models only after all files pass verification.
 The download can be cancelled; verified files are reused when retried. The
-ONNX Runtime library must still be provided separately. The button is disabled
-in builds without `voice-onnx`.
+ONNX Runtime library must still be provided separately unless included by the
+build. The button is disabled in builds without `voice-onnx`.
+Android's opt-in native build (`ZORAM_VOICE_ONNX=1`) packages the official
+ONNX Runtime library for arm64 and x86_64, and uses it when no runtime path is
+specified. Default release builds do not yet enable this option.
 Use a compatible [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.24.2)
 library for the target platform. Tested model sources are
 [Silero v4](https://github.com/snakers4/silero-vad/tree/v4.0/files),

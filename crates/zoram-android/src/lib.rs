@@ -153,6 +153,8 @@ fn request(value: Value) -> Result<Value, String> {
         if slot.is_none() {
             let path = std::path::PathBuf::from(required(&value, "path")?);
             atom_core::android::set_data_dir(path).map_err(|_| "Data directory already initialized".to_owned())?;
+            let native_path = std::path::PathBuf::from(required(&value, "native_lib_dir")?);
+            atom_core::android::set_native_lib_dir(native_path).map_err(|_| "Native library directory already initialized".to_owned())?;
             let config = Config::load().map_err(|e| format!("Could not load settings: {e:#}"))?;
             let integrations = atom_core::integrations::load().map_err(|e| format!("Could not load integrations: {e:#}"))?;
             let agent = atom_core::spawn(config, integrations.clone(), || {});

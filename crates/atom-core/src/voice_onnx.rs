@@ -25,6 +25,38 @@ const VAD_FRAME: usize = 480;
 static RUNTIME_PATH: OnceLock<PathBuf> = OnceLock::new();
 static RUNTIME_INIT: Mutex<()> = Mutex::new(());
 
+/// An explicit path takes precedence over the runtime packaged with the app.
+pub fn runtime_path(configured: &str) -> Result<PathBuf> {
+    if !configured.trim().is_empty() {
+        return Ok(PathBuf::from(configured));
+    }
+    #[cfg(target_os = "android")]
+    {
+        return Ok(crate::android::native_lib_dir()
+            .context("Android native library directory is not initialized")?
+            .join("libonnxruntime.so"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let exe = std::env::current_exe().context("locate application executable")?;
+        return Ok(exe.parent().context("application executable has no directory")?.join("onnxruntime.dll"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().context("locate application executable")?;
+        return Ok(exe.parent().context("application executable has no directory")?
+            .join("..").join("Frameworks").join("libonnxruntime.dylib"));
+    }
+    #[cfg(all(unix, not(any(target_os = "android", target_os = "macos"))))]
+    {
+        Ok(PathBuf::from("/").join("usr").join("lib").join("atom").join("libonnxruntime.so"))
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        bail!("no bundled ONNX Runtime location for this platform")
+    }
+}
+
 /// Load the runtime before any model is constructed.
 pub fn initialize_runtime(path: &std::path::Path) -> Result<()> {
     let path = std::fs::canonicalize(path).context("locate ONNX Runtime library")?;
@@ -335,6 +367,13 @@ impl Tts for OnnxTts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_runtime_path_overrides_the_bundled_location() {
+        assert_eq!(runtime_path("custom-runtime").unwrap(), PathBuf::from("custom-runtime"));
+        #[cfg(not(target_os = "android"))]
+        assert!(runtime_path("").unwrap().is_absolute());
+    }
 
     #[test]
     fn invalid_runtime_paths_fail_without_loading_ort() {
