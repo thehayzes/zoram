@@ -27,11 +27,13 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
         if let Some(error) = &app.error {
             ui.colored_label(theme::ERROR, error);
         }
-        ui.horizontal(|ui| {
+        egui::Frame::new().fill(theme::INK).inner_margin(8.0).show(ui, |ui| ui.horizontal(|ui| {
             let editor = egui::TextEdit::multiline(&mut app.input)
-                .hint_text("Message Zoram (Enter to send, Shift+Enter for a new line)")
+                .hint_text(egui::RichText::new("Message Zoram (Enter to send, Shift+Enter for a new line)").color(egui::Color32::LIGHT_GRAY))
+                .text_color(egui::Color32::WHITE)
+                .frame(egui::Frame::new())
                 .desired_rows(2)
-                .desired_width(ui.available_width() - 80.0);
+                .desired_width((ui.available_width() - 80.0).max(0.0));
             let response = ui.add(editor);
 
             let enter_pressed = response.has_focus()
@@ -43,17 +45,17 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
 
             ui.vertical(|ui| {
                 if app.busy {
-                    if ui.button("Stop").clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new("Stop").color(egui::Color32::WHITE)).fill(theme::INK)).clicked() {
                         app.agent.send(Command::Cancel);
                     }
-                } else if ui.button("Send").clicked() {
+                } else if ui.add(egui::Button::new(egui::RichText::new("Send").color(egui::Color32::WHITE)).fill(theme::INK)).clicked() {
                     app.submit();
                 }
-                if ui.button("Clear").clicked() {
+                if ui.add(egui::Button::new(egui::RichText::new("Clear").color(egui::Color32::WHITE)).fill(theme::INK)).clicked() {
                     app.agent.send(Command::Clear);
                 }
             });
-        });
+        }));
         ui.add_space(6.0);
     });
 
@@ -63,7 +65,9 @@ pub fn show(ui: &mut egui::Ui, app: &mut AtomApp) {
                 bubble(ui, message.role, &message.text);
             }
             if app.busy && app.messages.last().is_none_or(|m| m.role != Role::Assistant) {
-                ui.weak("…");
+                let step = (ui.input(|input| input.time) * 3.0) as usize % 3 + 1;
+                ui.weak(format!("Thinking{}", ".".repeat(step)));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(330));
             }
         });
     });
@@ -74,14 +78,14 @@ fn bubble(ui: &mut egui::Ui, role: Role, text: &str) {
         ui.weak(text);
         return;
     }
-    let (fill, layout) = match role {
-        Role::User => (theme::USER_BUBBLE, egui::Layout::right_to_left(egui::Align::TOP)),
-        _ => (theme::ASSISTANT_BUBBLE, egui::Layout::left_to_right(egui::Align::TOP)),
+    let (fill, text_color, layout) = match role {
+        Role::User => (theme::USER_BUBBLE, egui::Color32::WHITE, egui::Layout::right_to_left(egui::Align::TOP)),
+        _ => (theme::ASSISTANT_BUBBLE, theme::INK, egui::Layout::left_to_right(egui::Align::TOP)),
     };
     ui.with_layout(layout, |ui| {
-        egui::Frame::new().fill(fill).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
+        egui::Frame::new().fill(fill).inner_margin(8.0).show(ui, |ui| {
             ui.set_width((ui.available_width() * 0.85 - 16.0).max(0.0));
-            ui.add(egui::Label::new(text).wrap().selectable(true));
+            ui.add(egui::Label::new(egui::RichText::new(text).color(text_color)).wrap().selectable(true));
         });
     });
     ui.add_space(4.0);

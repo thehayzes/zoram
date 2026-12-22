@@ -3,9 +3,11 @@ package com.thehayzes.zoram;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -35,7 +37,7 @@ import java.util.UUID;
 
 public class MainActivity extends Activity {
     private static final int INK = Color.rgb(27, 38, 42);
-    private static final int PALE = Color.rgb(232, 247, 244);
+    private static final int ASSISTANT = Color.rgb(244, 246, 246);
     private final Handler handler = new Handler(Looper.getMainLooper());
     private static final ArrayList<ChatMessage> messages = new ArrayList<>();
     private final Map<String, String> statuses = new HashMap<>();
@@ -52,6 +54,8 @@ public class MainActivity extends Activity {
     private static String approvalRequestId;
     private static String approvalPrompt;
     private static boolean running;
+    private static boolean thinking;
+    private int thinkingFrame;
     private String screen = "";
 
     private static final class ChatMessage {
@@ -77,6 +81,16 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable animateThinking = new Runnable() {
+        @Override public void run() {
+            if (thinking && running && "chat".equals(screen) && status != null) {
+                String[] frames = {"Thinking.", "Thinking..", "Thinking..."};
+                status.setText(frames[thinkingFrame++ % frames.length]);
+            }
+            handler.postDelayed(this, 330);
+        }
+    };
+
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(Color.WHITE);
@@ -88,6 +102,7 @@ public class MainActivity extends Activity {
             showChat();
             if (approvalRequestId != null) showApproval();
             handler.post(poll);
+            handler.post(animateThinking);
         } catch (Exception e) {
             new AlertDialog.Builder(this).setTitle("Could not start Zoram")
                     .setMessage(e.getMessage()).setPositiveButton("Close", (d, w) -> finish()).show();
@@ -96,6 +111,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(animateThinking);
         if (approvalDialog != null) approvalDialog.dismiss();
         super.onDestroy();
     }
@@ -129,6 +145,11 @@ public class MainActivity extends Activity {
         button.setText(text);
         button.setAllCaps(false);
         button.setMinHeight(dp(48));
+        button.setTextColor(INK);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(Color.WHITE);
+        background.setStroke(dp(1), INK);
+        button.setBackground(new RippleDrawable(ColorStateList.valueOf(Color.rgb(220, 226, 226)), background, null));
         button.setOnClickListener(action);
         return button;
     }
@@ -156,15 +177,19 @@ public class MainActivity extends Activity {
     private void showChat() {
         screen = "chat";
         page("Zoram");
-        LinearLayout actions = row();
+        LinearLayout actions = column();
         actions.setPadding(dp(12), 0, dp(12), 0);
-        actions.addView(button("Model", v -> showSettings()), new LinearLayout.LayoutParams(0, -2, 1));
-        actions.addView(button("Voice", v -> showVoice()), new LinearLayout.LayoutParams(0, -2, 1));
-        actions.addView(button("Integrations", v -> showIntegrations()), new LinearLayout.LayoutParams(0, -2, 1));
-        actions.addView(button("New chat", v -> new AlertDialog.Builder(this)
+        LinearLayout firstRow = row();
+        firstRow.addView(button("Model", v -> showSettings()), new LinearLayout.LayoutParams(0, -2, 1));
+        firstRow.addView(button("Voice", v -> showVoice()), new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(firstRow);
+        LinearLayout secondRow = row();
+        secondRow.addView(button("Integrations", v -> showIntegrations()), new LinearLayout.LayoutParams(0, -2, 1));
+        secondRow.addView(button("New chat", v -> new AlertDialog.Builder(this)
                 .setMessage("Clear this conversation?").setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear", (d, w) -> invoke(object("action", "clear"))).show()),
                 new LinearLayout.LayoutParams(0, -2, 1));
+        actions.addView(secondRow);
         root.addView(actions);
         chatScroll = new ScrollView(this);
         chatScroll.setFillViewport(true);
@@ -176,14 +201,20 @@ public class MainActivity extends Activity {
         status.setPadding(dp(16), dp(4), dp(16), dp(4));
         root.addView(status);
         LinearLayout input = row();
-        input.setPadding(dp(12), dp(4), dp(12), dp(12));
+        input.setPadding(dp(12), dp(4), dp(12), dp(4));
+        input.setBackgroundColor(INK);
         composer = new EditText(this);
         composer.setHint("Message Zoram");
+        composer.setTextColor(Color.WHITE);
+        composer.setHintTextColor(Color.LTGRAY);
+        composer.setBackgroundColor(Color.TRANSPARENT);
         composer.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         composer.setMinLines(1);
         composer.setMaxLines(4);
         input.addView(composer, new LinearLayout.LayoutParams(0, -2, 1));
         send = button(running ? "Stop" : "Send", v -> send());
+        send.setBackgroundColor(INK);
+        send.setTextColor(Color.WHITE);
         input.addView(send);
         root.addView(input);
         renderChat();
@@ -199,10 +230,11 @@ public class MainActivity extends Activity {
             messages.add(new ChatMessage(true, text));
             messages.add(new ChatMessage(false, ""));
             running = true;
+            thinking = true;
             composer.setText("");
             ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(composer.getWindowToken(), 0);
             send.setText("Stop");
-            status.setText("Thinking...");
+            status.setText("Thinking.");
             renderChat();
         }
     }
@@ -216,13 +248,15 @@ public class MainActivity extends Activity {
         }
         for (ChatMessage message : messages) {
             TextView bubble = label(message.text.isEmpty() ? "..." : message.text, 16);
+            bubble.setTextColor(message.user ? Color.WHITE : INK);
             bubble.setTextIsSelectable(true);
             bubble.setPadding(dp(14), dp(10), dp(14), dp(10));
             GradientDrawable background = new GradientDrawable();
-            background.setColor(message.user ? PALE : Color.rgb(244, 246, 246));
-            background.setCornerRadius(dp(16));
+            background.setColor(message.user ? INK : ASSISTANT);
             bubble.setBackground(background);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
+            bubble.setMaxWidth(Math.max(dp(120), getResources().getDisplayMetrics().widthPixels - dp(80)));
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.gravity = message.user ? Gravity.END : Gravity.START;
             params.setMargins(0, 0, 0, dp(10));
             conversation.addView(bubble, params);
         }
@@ -232,6 +266,8 @@ public class MainActivity extends Activity {
         String type = event.optString("type");
         switch (type) {
             case "delta":
+                thinking = false;
+                if ("chat".equals(screen)) status.setText("");
                 if (!messages.isEmpty() && !messages.get(messages.size() - 1).user) {
                     ChatMessage message = messages.get(messages.size() - 1);
                     message.text += event.optString("text");
@@ -239,18 +275,22 @@ public class MainActivity extends Activity {
                 }
                 break;
             case "done":
+                thinking = false;
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
                 break;
             case "error":
+                thinking = false;
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
                 showError(event.optString("text"));
                 break;
             case "tool":
+                thinking = false;
                 if ("chat".equals(screen)) status.setText("Using " + event.optString("text") + "...");
                 break;
             case "cleared":
+                thinking = false;
                 messages.clear();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); renderChat(); }
