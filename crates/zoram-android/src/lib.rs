@@ -82,6 +82,7 @@ fn event(event: Event) -> Value {
         Event::Cleared => json!({"type":"cleared"}),
         Event::ToolCall(text) => json!({"type":"tool", "text":text}),
         Event::Approval { id, prompt } => json!({"type":"approval", "id":id, "text":prompt}),
+        Event::ApprovalClosed { id } => json!({"type":"approval_closed", "id":id}),
         Event::Integrations(statuses) => json!({"type":"integrations", "statuses":statuses.into_iter().map(|status| {
             let text = match status.state {
                 State::Disabled => "Disabled".into(),

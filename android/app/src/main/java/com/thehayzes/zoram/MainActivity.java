@@ -49,6 +49,8 @@ public class MainActivity extends Activity {
     private TextView voiceStatus;
     private Button send;
     private AlertDialog approvalDialog;
+    private static String approvalRequestId;
+    private static String approvalPrompt;
     private static boolean running;
     private String screen = "";
 
@@ -84,6 +86,7 @@ public class MainActivity extends Activity {
         try {
             call(object("action", "start", "path", getFilesDir().getAbsolutePath()));
             showChat();
+            if (approvalRequestId != null) showApproval();
             handler.post(poll);
         } catch (Exception e) {
             new AlertDialog.Builder(this).setTitle("Could not start Zoram")
@@ -93,6 +96,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(poll);
+        if (approvalDialog != null) approvalDialog.dismiss();
         super.onDestroy();
     }
 
@@ -235,12 +239,10 @@ public class MainActivity extends Activity {
                 }
                 break;
             case "done":
-                dismissApproval();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
                 break;
             case "error":
-                dismissApproval();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); }
                 showError(event.optString("text"));
@@ -249,7 +251,6 @@ public class MainActivity extends Activity {
                 if ("chat".equals(screen)) status.setText("Using " + event.optString("text") + "...");
                 break;
             case "cleared":
-                dismissApproval();
                 messages.clear();
                 running = false;
                 if ("chat".equals(screen)) { send.setText("Send"); status.setText(""); renderChat(); }
@@ -257,10 +258,12 @@ public class MainActivity extends Activity {
             case "approval":
                 String approvalId = event.getString("id");
                 dismissApproval();
-                approvalDialog = new AlertDialog.Builder(this).setTitle("Allow action?").setMessage(event.optString("text"))
-                        .setCancelable(false).setNegativeButton("Deny", (d, w) -> invoke(object("action", "approve", "id", approvalId, "allowed", false)))
-                        .setPositiveButton("Allow", (d, w) -> invoke(object("action", "approve", "id", approvalId, "allowed", true))).create();
-                approvalDialog.show();
+                approvalRequestId = approvalId;
+                approvalPrompt = event.optString("text");
+                showApproval();
+                break;
+            case "approval_closed":
+                if (event.getString("id").equals(approvalRequestId)) dismissApproval();
                 break;
             case "integrations":
                 JSONArray items = event.getJSONArray("statuses");
@@ -570,6 +573,16 @@ public class MainActivity extends Activity {
             approvalDialog.dismiss();
             approvalDialog = null;
         }
+        approvalRequestId = null;
+        approvalPrompt = null;
+    }
+
+    private void showApproval() {
+        String id = approvalRequestId;
+        approvalDialog = new AlertDialog.Builder(this).setTitle("Allow action?").setMessage(approvalPrompt)
+                .setCancelable(false).setNegativeButton("Deny", (d, w) -> invoke(object("action", "approve", "id", id, "allowed", false)))
+                .setPositiveButton("Allow", (d, w) -> invoke(object("action", "approve", "id", id, "allowed", true))).create();
+        approvalDialog.show();
     }
 
     private void showError(String message) {

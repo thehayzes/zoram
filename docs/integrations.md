@@ -21,7 +21,8 @@ adds a bundled curated catalog and official MCP Registry search.
   or supplies no annotations. Users can opt out for an individual integration.
   Annotations are server claims, not a guarantee that a tool is safe. Approval
   responses are tied to the specific request, so an old prompt cannot approve
-  a later action.
+  a later action. Simultaneous approval requests are shown one at a time; cancelling
+  one request does not dismiss another.
 - MCP tool-list change notifications invalidate active tools and reconnect the
   integrations to refresh their definitions and approval requirements. A turn in
   progress is stopped because it may be using outdated definitions; actions

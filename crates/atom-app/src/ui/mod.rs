@@ -133,7 +133,6 @@ impl AtomApp {
                 }
                 Event::Done => {
                     self.busy = false;
-                    self.approval = None;
                 }
                 Event::UpdateAvailable(version) => {
                     self.update = Some(version);
@@ -160,15 +159,18 @@ impl AtomApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                Event::ApprovalClosed { id } => {
+                    if self.approval.as_ref().is_some_and(|(current, _)| *current == id) {
+                        self.approval = None;
+                    }
+                }
                 Event::Error(message) => {
                     self.busy = false;
-                    self.approval = None;
                     self.error = Some(message);
                 }
                 Event::Cleared => {
                     self.messages.clear();
                     self.busy = false;
-                    self.approval = None;
                     self.error = None;
                 }
                 Event::Integrations(statuses) => {

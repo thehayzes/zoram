@@ -101,6 +101,8 @@ pub enum Event {
     /// The model wants to do something that needs the user's permission
     /// (text describing it). The turn waits for [`Command::Approve`].
     Approval { id: uuid::Uuid, prompt: String },
+    /// An approval was answered or cancelled; dismiss only the matching prompt.
+    ApprovalClosed { id: uuid::Uuid },
     /// A newer release exists (its version).
     UpdateAvailable(String),
     /// Result of a check or installation that the user should read.

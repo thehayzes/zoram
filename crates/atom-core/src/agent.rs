@@ -22,8 +22,6 @@ const UPDATE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(6
 const TOOL_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 type History = Arc<Mutex<Vec<Message>>>;
-/// Answer channel for the approval request the current turn is waiting on.
-type Approval = Arc<Mutex<Option<(uuid::Uuid, oneshot::Sender<bool>)>>>;
 type Turn = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 /// A front end's connection to the agent running on its own thread.
@@ -81,11 +79,54 @@ impl Emitter {
     }
 }
 
+#[derive(Default)]
+struct Approvals {
+    gate: tokio::sync::Mutex<()>,
+    active: Mutex<Option<(uuid::Uuid, oneshot::Sender<bool>)>>,
+}
+
+struct ActiveApproval<'a> {
+    approvals: &'a Approvals,
+    emitter: &'a Emitter,
+    id: uuid::Uuid,
+}
+
+impl Drop for ActiveApproval<'_> {
+    fn drop(&mut self) {
+        let mut active = self.approvals.active.lock().unwrap();
+        if active.as_ref().is_some_and(|(id, _)| *id == self.id) {
+            active.take();
+        }
+        drop(active);
+        self.emitter.emit(Event::ApprovalClosed { id: self.id });
+    }
+}
+
+impl Approvals {
+    async fn request(&self, emitter: &Emitter, prompt: String) -> bool {
+        let _gate = self.gate.lock().await;
+        let (answer, response) = oneshot::channel();
+        let id = uuid::Uuid::new_v4();
+        *self.active.lock().unwrap() = Some((id, answer));
+        let _active = ActiveApproval { approvals: self, emitter, id };
+        emitter.emit(Event::Approval { id, prompt });
+        response.await.unwrap_or(false)
+    }
+
+    fn answer(&self, id: uuid::Uuid, allowed: bool) {
+        let mut pending = self.active.lock().unwrap();
+        if pending.as_ref().is_some_and(|(current, _)| *current == id) {
+            let (_, answer) = pending.take().expect("matching approval exists");
+            let _ = answer.send(allowed);
+        }
+    }
+}
+
 struct Agent {
     config: Config,
     client: reqwest::Client,
     history: History,
-    approval: Approval,
+    approval: Arc<Approvals>,
     update: Arc<Mutex<Option<Update>>>,
     installing: bool,
     tools: Arc<Tools>,
@@ -138,7 +179,6 @@ impl Agent {
     /// Drops the running turn (cancelling any request or tool call) and repairs the history.
     fn end_turn(&mut self) -> bool {
         let was_running = self.turn.take().is_some();
-        self.approval.lock().unwrap().take();
         sanitize(&mut self.history.lock().unwrap());
         was_running
     }
@@ -318,11 +358,7 @@ impl Agent {
                 tokio::spawn(async move { report_update_check(&client, &slot, &emitter, true).await });
             }
             Command::Approve { id, allowed } => {
-                let mut pending = self.approval.lock().unwrap();
-                if pending.as_ref().is_some_and(|(current, _)| *current == id) {
-                    let (_, answer) = pending.take().expect("matching approval exists");
-                    let _ = answer.send(allowed);
-                }
+                self.approval.answer(id, allowed);
             }
         }
     }
@@ -479,7 +515,7 @@ async fn run_turn(
     client: reqwest::Client,
     config: Config,
     history: History,
-    approval: Approval,
+    approval: Arc<Approvals>,
     tools: Arc<Tools>,
     emitter: Emitter,
 ) {
@@ -529,11 +565,7 @@ async fn run_turn(
             let name = &call.function.name;
             let allowed = match tools.approval_prompt(name, &call.function.arguments) {
                 Some(prompt) => {
-                    let (answer, response) = oneshot::channel();
-                    let id = uuid::Uuid::new_v4();
-                    *approval.lock().unwrap() = Some((id, answer));
-                    emitter.emit(Event::Approval { id, prompt });
-                    response.await.unwrap_or(false)
+                    approval.request(&emitter, prompt).await
                 }
                 None => true,
             };
@@ -588,6 +620,48 @@ fn sanitize(history: &mut Vec<Message>) {
 mod tests {
     use super::*;
     use crate::protocol::{FunctionCall, ToolCall};
+
+    async fn next_event(events: &mpsc::Receiver<Event>) -> Event {
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if let Ok(event) = events.try_recv() { return event; }
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        }).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn concurrent_approvals_are_serialized_and_cancelled_independently() {
+        let approvals = Arc::new(Approvals::default());
+        let (events, receiver) = mpsc::channel();
+        let emitter = Emitter { events, wake: Arc::new(|| {}) };
+        let first = tokio::spawn({
+            let (approvals, emitter) = (approvals.clone(), emitter.clone());
+            async move { approvals.request(&emitter, "first".into()).await }
+        });
+        let first_id = match next_event(&receiver).await {
+            Event::Approval { id, prompt } if prompt == "first" => id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        let second = tokio::spawn({
+            let (approvals, emitter) = (approvals.clone(), emitter.clone());
+            async move { approvals.request(&emitter, "second".into()).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(receiver.try_recv().is_err(), "second approval must wait");
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        assert!(matches!(next_event(&receiver).await, Event::ApprovalClosed { id } if id == first_id));
+        let second_id = match next_event(&receiver).await {
+            Event::Approval { id, prompt } if prompt == "second" => id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        approvals.answer(first_id, true);
+        assert!(!second.is_finished(), "stale approval must not answer another request");
+        approvals.answer(second_id, false);
+        assert!(!second.await.unwrap());
+        assert!(matches!(next_event(&receiver).await, Event::ApprovalClosed { id } if id == second_id));
+    }
 
     fn assistant_with_call() -> Message {
         let mut m = Message::new(Role::Assistant, "");
