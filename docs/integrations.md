@@ -55,6 +55,10 @@ adds a bundled curated catalog and official MCP Registry search.
   Google requires a registered OAuth client and API configuration, and does not
   provide dynamic client registration. See Google's
   [configuration guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
+  Android also needs a supported mobile redirect flow: Google does not permit
+  loopback redirects for Android OAuth clients. The desktop loopback flow
+  cannot simply be reused. See Google's
+  [loopback migration guide](https://developers.google.com/identity/protocols/oauth2/resources/loopback-migration).
   The desktop Google Docs entry uses Google's limited `/mcp/v1self` endpoint
   because Zoram does not yet support form elicitation. The other desktop
   Google entries may also require elicitation for some operations.

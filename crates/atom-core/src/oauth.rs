@@ -383,8 +383,7 @@ async fn authorize_with_manager(
         .context("could not start sign-in callback; check whether the callback port is already in use")?;
     let host = if callback_port.is_some() { "localhost" } else { "127.0.0.1" };
     let redirect = format!("http://{host}:{}/callback", listener.local_addr()?.port());
-    let google = reqwest::Url::parse(store.url()).ok().and_then(|u| u.host_str().map(str::to_owned))
-        .is_some_and(|host| matches!(host.as_str(), "drivemcp.googleapis.com" | "sheetsmcp.googleapis.com" | "gmailmcp.googleapis.com" | "calendarmcp.googleapis.com"));
+    let google = crate::login::is_google_mcp(store.url());
     manager.set_credential_store(store);
     let mut state = OAuthState::Unauthorized(manager);
     let mut request = AuthorizationRequest::new(&redirect).with_client_name("Zoram");
@@ -402,10 +401,7 @@ async fn authorize_with_manager(
     }
     state.start_authorization(request).await?;
     let auth_url = state.get_authorization_url().await?;
-    let mut auth_url = reqwest::Url::parse(&auth_url)?;
-    if google && auth_url.host_str() == Some("accounts.google.com") {
-        auth_url.query_pairs_mut().append_pair("access_type", "offline").append_pair("prompt", "consent");
-    }
+    let auth_url = authorization_url(&auth_url, google)?;
     show_url(auth_url.into());
     tokio::time::timeout(std::time::Duration::from_secs(300), async {
         loop {
@@ -443,11 +439,30 @@ async fn authorize_with_manager(
     }).await.context("sign-in timed out")?
 }
 
+fn authorization_url(url: &str, google: bool) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(url)?;
+    if google && url.host_str() == Some("accounts.google.com") {
+        url.query_pairs_mut().append_pair("access_type", "offline").append_pair("prompt", "consent");
+    }
+    Ok(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::oneshot;
+
+    #[test]
+    fn google_docs_requests_offline_access_only_from_google() {
+        let google = crate::login::is_google_mcp("https://docsmcp.googleapis.com/mcp/v1self");
+        let url = authorization_url("https://accounts.google.com/o/oauth2/v2/auth?client_id=test", google).unwrap();
+        let pairs: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("access_type").map(String::as_str), Some("offline"));
+        assert_eq!(pairs.get("prompt").map(String::as_str), Some("consent"));
+        let other = authorization_url("https://example.com/authorize", google).unwrap();
+        assert!(other.query().is_none());
+    }
 
     async fn fake_server() -> (String, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
