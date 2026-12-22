@@ -14,6 +14,7 @@ pub struct HomeAssistantRouter<R> {
     endpoint: reqwest::Url,
     token: String,
     conversation_id: Option<String>,
+    empty_action_ack: Option<String>,
     fallback: R,
 }
 
@@ -45,8 +46,14 @@ impl<R> HomeAssistantRouter<R> {
             endpoint,
             token: token.trim().to_owned(),
             conversation_id: None,
+            empty_action_ack: None,
             fallback,
         })
+    }
+
+    pub fn with_empty_action_ack(mut self, phrase: Option<String>) -> Self {
+        self.empty_action_ack = phrase;
+        self
     }
 
     async fn process(&mut self, transcript: &str) -> Result<Option<String>> {
@@ -84,6 +91,12 @@ impl<R> HomeAssistantRouter<R> {
         }
         let speech = response.pointer("/speech/plain/speech").and_then(Value::as_str)
             .filter(|text| !text.trim().is_empty())
+            .or_else(|| {
+                (response_type == "action_done"
+                    && response.pointer("/data/failed").and_then(Value::as_array).is_some_and(Vec::is_empty))
+                    .then(|| self.empty_action_ack.as_deref())
+                    .flatten()
+            })
             .context("Home Assistant returned no spoken response")?;
         self.conversation_id = if result.get("continue_conversation").and_then(Value::as_bool) == Some(true) {
             Some(result.get("conversation_id").and_then(Value::as_str)
@@ -237,6 +250,31 @@ mod tests {
         assert_eq!(router.route("Turn on unknown light").await.unwrap(), "No such light");
         server.await.unwrap();
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn acknowledges_only_successful_silent_actions() {
+        let response = |kind, failed: Value| json!({
+            "response": {
+                "response_type": kind,
+                "speech": {"plain": {"speech": ""}},
+                "data": {"failed": failed}
+            }
+        });
+        let (url, server) = mock_server(vec![
+            response("action_done", json!([])),
+            response("action_done", json!([{"name": "light"}])),
+            response("error", json!([])),
+            response("query_answer", json!([])),
+        ]).await;
+        let mut router = HomeAssistantRouter::new(
+            &url, "test-token", Fallback(Arc::new(AtomicUsize::new(0)))
+        ).unwrap().with_empty_action_ack(Some("Okay".into()));
+        assert_eq!(router.route("First").await.unwrap(), "Okay");
+        assert!(router.route("Second").await.is_err());
+        assert!(router.route("Third").await.is_err());
+        assert!(router.route("Fourth").await.is_err());
+        server.await.unwrap();
     }
 
     #[tokio::test]

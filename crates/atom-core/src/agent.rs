@@ -224,10 +224,12 @@ async fn run_onnx_voice(
     let ha_first = config.ha_first;
     let ha_url = config.ha_url.clone();
     let ha_token = config.ha_token.clone();
+    let ack = config.ack_phrases.first().map(|phrase| phrase.trim().to_owned());
     run_with_engines(config, move |_| {
         let (client, approvals, emitter, context) = (client.clone(), approvals.clone(), emitter.clone(), context.clone());
         let (stt, tts, vad_path) = (stt.clone(), tts.clone(), vad_path.clone());
         let (ha_url, ha_token) = (ha_url.clone(), ha_token.clone());
+        let ack = ack.clone();
         async move {
             let receiver = context.subscribe();
             let (config, tools) = receiver.borrow().clone();
@@ -235,7 +237,9 @@ async fn run_onnx_voice(
             let inner = crate::voice_llm::VoiceLlmRouter::new(client, config, tools, approval);
             let live = LiveVoiceRouter { inner, context: receiver };
             let router = if ha_first {
-                AgentVoiceRouter::HomeAssistant(crate::voice::HomeAssistantRouter::new(&ha_url, &ha_token, live)?)
+                AgentVoiceRouter::HomeAssistant(
+                    crate::voice::HomeAssistantRouter::new(&ha_url, &ha_token, live)?.with_empty_action_ack(ack)
+                )
             } else {
                 AgentVoiceRouter::Direct(live)
             };
@@ -970,7 +974,7 @@ mod tests {
             let count = socket.read(&mut request).await.unwrap();
             let headers = String::from_utf8_lossy(&request[..count]);
             assert!(headers.starts_with("POST /api/conversation/process "));
-            let body = r#"{"response":{"response_type":"action_done","speech":{"plain":{"speech":"Hello, world."}}},"conversation_id":"follow-up","continue_conversation":true}"#;
+            let body = r#"{"response":{"response_type":"action_done","speech":{"plain":{"speech":""}},"data":{"failed":[]}},"conversation_id":"follow-up","continue_conversation":true}"#;
             socket.write_all(format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(), body
@@ -995,6 +999,7 @@ mod tests {
             socket.write_all(&encode_frame(106, &Audio { data: vec![0; 1024], end: true }.encode_to_vec())).await.unwrap();
             let mut heard = false;
             let mut can_continue = false;
+            let mut acknowledged = false;
             let url = loop {
                 let event = VoiceEvent::decode(frame(&mut socket, 92).await.as_slice()).unwrap();
                 assert_ne!(event.kind, 0, "voice host returned an error");
@@ -1005,12 +1010,16 @@ mod tests {
                     can_continue = event.data.iter().any(|entry| entry.name == "conversation_id" && entry.value == "follow-up")
                         && event.data.iter().any(|entry| entry.name == "continue_conversation" && entry.value == "1");
                 }
+                if event.kind == 7 {
+                    acknowledged = event.data.iter().any(|entry| entry.name == "text" && entry.value == "Okay");
+                }
                 if event.kind == 8 {
                     break event.data.into_iter().find(|entry| entry.name == "url").unwrap().value;
                 }
             };
             assert!(heard, "voice host did not transcribe the recording");
             assert!(can_continue, "voice host did not signal the follow-up");
+            assert!(acknowledged, "voice host did not acknowledge the silent action");
             let audio = reqwest::get(url).await.unwrap().bytes().await.unwrap();
             let mut flac = claxon::FlacReader::new(std::io::Cursor::new(audio)).unwrap();
             assert!(flac.samples().any(|sample| sample.unwrap() != 0));
