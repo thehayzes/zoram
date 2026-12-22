@@ -955,7 +955,7 @@ mod tests {
             let count = socket.read(&mut request).await.unwrap();
             let headers = String::from_utf8_lossy(&request[..count]);
             assert!(headers.starts_with("POST /api/conversation/process "));
-            let body = r#"{"response":{"response_type":"action_done","speech":{"plain":{"speech":"Hello, world."}}}}"#;
+            let body = r#"{"response":{"response_type":"action_done","speech":{"plain":{"speech":"Hello, world."}}},"conversation_id":"follow-up","continue_conversation":true}"#;
             socket.write_all(format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(), body
@@ -979,17 +979,23 @@ mod tests {
             }
             socket.write_all(&encode_frame(106, &Audio { data: vec![0; 1024], end: true }.encode_to_vec())).await.unwrap();
             let mut heard = false;
+            let mut can_continue = false;
             let url = loop {
                 let event = VoiceEvent::decode(frame(&mut socket, 92).await.as_slice()).unwrap();
                 assert_ne!(event.kind, 0, "voice host returned an error");
                 if event.kind == 4 {
                     heard = event.data.iter().any(|entry| entry.value.to_lowercase().contains("fellow americans"));
                 }
+                if event.kind == 6 {
+                    can_continue = event.data.iter().any(|entry| entry.name == "conversation_id" && entry.value == "follow-up")
+                        && event.data.iter().any(|entry| entry.name == "continue_conversation" && entry.value == "1");
+                }
                 if event.kind == 8 {
                     break event.data.into_iter().find(|entry| entry.name == "url").unwrap().value;
                 }
             };
             assert!(heard, "voice host did not transcribe the recording");
+            assert!(can_continue, "voice host did not signal the follow-up");
             let audio = reqwest::get(url).await.unwrap().bytes().await.unwrap();
             let mut flac = claxon::FlacReader::new(std::io::Cursor::new(audio)).unwrap();
             assert!(flac.samples().any(|sample| sample.unwrap() != 0));
