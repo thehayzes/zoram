@@ -30,6 +30,8 @@ struct Subscribe {
 struct Request {
     #[prost(bool, tag = "1")]
     start: bool,
+    #[prost(string, tag = "2")]
+    conversation_id: String,
     #[prost(uint32, tag = "3")]
     flags: u32,
 }
@@ -144,7 +146,7 @@ pub(super) async fn run_session(
                     continue;
                 }
                 // Server-side wake word detection is not implemented.
-                if request.flags & 2 != 0 {
+                if request.flags & 2 != 0 || request.conversation_id.len() > 1024 {
                     client
                         .send(
                             RESPONSE,
@@ -157,6 +159,7 @@ pub(super) async fn run_session(
                         .await?;
                     continue;
                 }
+                router.start_turn(&request.conversation_id);
                 client
                     .send(
                         RESPONSE,
@@ -175,9 +178,11 @@ pub(super) async fn run_session(
                 )
                 .await;
                 match result {
-                    Ok(Ok(true)) => {}
-                    Ok(Ok(false)) => return Ok(()),
+                    Ok(Ok(UtteranceOutcome::Complete)) => {}
+                    Ok(Ok(UtteranceOutcome::Cancelled)) => router.clear_conversation(),
+                    Ok(Ok(UtteranceOutcome::Disconnected)) => return Ok(()),
                     Ok(Err(error)) => {
+                        router.clear_conversation();
                         tracing::warn!(%error, "voice utterance failed");
                         error_event(&mut client, "pipeline-error", "Voice processing failed")
                             .await?;
@@ -190,8 +195,13 @@ pub(super) async fn run_session(
     }
 }
 
-// Returns false when the peer disconnects. Dropping this future cancels the
-// pipeline and its bounded channels; SatelliteClient retains partial frames.
+enum UtteranceOutcome {
+    Complete,
+    Cancelled,
+    Disconnected,
+}
+
+// Dropping this future cancels its bounded channels; SatelliteClient retains partial frames.
 async fn utterance(
     client: &mut SatelliteClient,
     clip_server: SocketAddr,
@@ -200,7 +210,7 @@ async fn utterance(
     stt: &mut impl Stt,
     router: &mut impl Router,
     tts: &mut impl Tts,
-) -> Result<bool> {
+) -> Result<UtteranceOutcome> {
     let (input_tx, input_rx) = mpsc::channel(16);
     let (event_tx, mut event_rx) = mpsc::channel(4);
     let pipeline = run_utterance(input_rx, event_tx, vad, stt, router, tts);
@@ -208,6 +218,7 @@ async fn utterance(
     let mut pipeline_result = None;
     let mut capture_ended = false;
     let mut input_ended = false;
+    let mut no_speech = false;
     loop {
         tokio::select! {
             biased;
@@ -239,13 +250,13 @@ async fn utterance(
                                     let (kind, payload) = frame?;
                                     match kind {
                                         7 => client.send(8, &[]).await?,
-                                        5 => { client.send(6, &[]).await?; return Ok(false); }
+                                        5 => { client.send(6, &[]).await?; return Ok(UtteranceOutcome::Disconnected); }
                                         REQUEST => {
                                             let request = Request::decode(payload.as_slice())
                                                 .context("decode voice request")?;
                                             if request.start { bail!("overlapping voice requests"); }
                                             event(client, 2, &[]).await?;
-                                            return Ok(true);
+                                            return Ok(UtteranceOutcome::Cancelled);
                                         }
                                         _ => {}
                                     }
@@ -258,6 +269,7 @@ async fn utterance(
                     }
                     Some(PipelineEvent::NoSpeech) => {
                         capture_ended = true;
+                        no_speech = true;
                         error_event(client, "stt-no-text-recognized", "No speech detected").await?;
                     }
                     None => {
@@ -265,7 +277,7 @@ async fn utterance(
                             Some(result) => result?,
                             None => (&mut pipeline).await?,
                         }
-                        return Ok(true);
+                        return Ok(if no_speech { UtteranceOutcome::Cancelled } else { UtteranceOutcome::Complete });
                     }
                 }
             }
@@ -276,14 +288,14 @@ async fn utterance(
                 let (kind, payload) = frame?;
                 match kind {
                     7 => client.send(8, &[]).await?,
-                    5 => { client.send(6, &[]).await?; return Ok(false); }
+                    5 => { client.send(6, &[]).await?; return Ok(UtteranceOutcome::Disconnected); }
                     REQUEST => {
                         let request = Request::decode(payload.as_slice()).context("decode voice request")?;
                         if request.start {
                             bail!("overlapping voice requests");
                         }
                         event(client, 2, &[]).await?;
-                        return Ok(true);
+                        return Ok(UtteranceOutcome::Cancelled);
                     }
                     AUDIO if !capture_ended && !input_ended => {
                         let audio = Audio::decode(payload.as_slice()).context("decode voice audio")?;
@@ -383,6 +395,7 @@ mod tests {
             REQUEST,
             Request {
                 start: true,
+                conversation_id: String::new(),
                 flags: 1,
             },
         )
@@ -491,6 +504,7 @@ mod tests {
                 REQUEST,
                 Request {
                     start: true,
+                    conversation_id: String::new(),
                     flags: 2,
                 },
             )
@@ -587,6 +601,7 @@ mod tests {
                 REQUEST,
                 Request {
                     start: false,
+                    conversation_id: String::new(),
                     flags: 0,
                 },
             )
@@ -609,6 +624,7 @@ mod tests {
                 REQUEST,
                 Request {
                     start: false,
+                    conversation_id: String::new(),
                     flags: 0,
                 },
             )
@@ -695,6 +711,7 @@ mod tests {
                 REQUEST,
                 Request {
                     start: false,
+                    conversation_id: String::new(),
                     flags: 0,
                 },
             )

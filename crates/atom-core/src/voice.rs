@@ -55,6 +55,10 @@ pub trait Tts: Send + Sync {
 pub trait Router: Send + Sync {
     async fn route(&mut self, transcript: &str) -> Result<String>;
 
+    fn start_turn(&mut self, _conversation_id: &str) {}
+
+    fn clear_conversation(&mut self) {}
+
     fn conversation_id(&self) -> Option<&str> {
         None
     }

@@ -43,8 +43,9 @@ returns `no_intent_match`; other HA errors are not retried as actions. These
 stages are tested with mock engines and a mock HA server. An isolated session
 connects them to ESPHome audio and FLAC playback in fake-satellite tests.
 When Home Assistant requests a follow-up, the host sends the conversation ID
-and continuation flag in the ESPHome intent-end event. This behavior is tested
-with a simulated satellite, not on physical hardware.
+and continuation flag in the ESPHome intent-end event. A new or cancelled turn
+does not reuse a pending conversation. This behavior is tested with a simulated
+satellite, not on physical hardware.
 
 The feature-gated host supervisor runs a separate reconnecting session per
 satellite and owns the shared clip server. Its engine factory recreates

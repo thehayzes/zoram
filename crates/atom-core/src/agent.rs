@@ -180,6 +180,20 @@ impl crate::voice::Router for AgentVoiceRouter {
         }
     }
 
+    fn start_turn(&mut self, conversation_id: &str) {
+        match self {
+            Self::Direct(router) => crate::voice::Router::start_turn(router, conversation_id),
+            Self::HomeAssistant(router) => crate::voice::Router::start_turn(router, conversation_id),
+        }
+    }
+
+    fn clear_conversation(&mut self) {
+        match self {
+            Self::Direct(router) => crate::voice::Router::clear_conversation(router),
+            Self::HomeAssistant(router) => crate::voice::Router::clear_conversation(router),
+        }
+    }
+
     fn conversation_id(&self) -> Option<&str> {
         match self {
             Self::Direct(router) => crate::voice::Router::conversation_id(router),

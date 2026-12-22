@@ -108,6 +108,16 @@ impl<R: Router> Router for HomeAssistantRouter<R> {
         }
     }
 
+    fn start_turn(&mut self, conversation_id: &str) {
+        if self.conversation_id.as_deref() != Some(conversation_id) {
+            self.conversation_id = None;
+        }
+    }
+
+    fn clear_conversation(&mut self) {
+        self.conversation_id = None;
+    }
+
     fn conversation_id(&self) -> Option<&str> {
         self.conversation_id.as_deref()
     }
@@ -185,6 +195,7 @@ mod tests {
         let mut router = HomeAssistantRouter::new(&url, "test-token", Fallback(calls.clone())).unwrap();
         assert_eq!(router.route("Turn on the light").await.unwrap(), "Done");
         assert_eq!(router.conversation_id(), Some("conversation-one"));
+        router.start_turn("conversation-one");
         assert_eq!(router.route("Is it on?").await.unwrap(), "Yes");
         assert_eq!(router.conversation_id(), None);
         let requests = server.await.unwrap();
@@ -192,6 +203,26 @@ mod tests {
         assert_eq!(requests[1]["conversation_id"], "conversation-one");
         assert_eq!(requests[0]["agent_id"], "conversation.home_assistant");
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_new_or_cancelled_turn_does_not_reuse_an_old_conversation() {
+        let mut first = reply("action_done", "Done");
+        first["conversation_id"] = json!("old-conversation");
+        first["continue_conversation"] = json!(true);
+        let mut second = first.clone();
+        second["conversation_id"] = json!("new-conversation");
+        let (url, server) = mock_server(vec![first, second, reply("query_answer", "Yes")]).await;
+        let mut router = HomeAssistantRouter::new(&url, "test-token", Fallback(Arc::new(AtomicUsize::new(0)))).unwrap();
+        router.route("First").await.unwrap();
+        router.start_turn("");
+        router.route("Second").await.unwrap();
+        router.clear_conversation();
+        router.start_turn("new-conversation");
+        router.route("Third").await.unwrap();
+        let requests = server.await.unwrap();
+        assert!(requests[1].get("conversation_id").is_none());
+        assert!(requests[2].get("conversation_id").is_none());
     }
 
     #[tokio::test]
