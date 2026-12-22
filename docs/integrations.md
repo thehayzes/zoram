@@ -33,7 +33,19 @@ adds a bundled curated catalog and official MCP Registry search.
   [Sentry](https://mcp.sentry.dev/),
   [Context7](https://github.com/upstash/context7/issues/3385), and
   [Microsoft Learn](https://learn.microsoft.com/en-us/training/support/mcp-developer-reference)
-  references.
+  references. Other bundled Android entries were checked against
+  [GitLab](https://docs.gitlab.com/user/model_context_protocol/mcp_server/),
+  [Cloudflare](https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/),
+  [OpenAI](https://developers.openai.com/learn/docs-mcp),
+  [Stripe](https://docs.stripe.com/mcp),
+  [Netlify](https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/),
+  [Supabase](https://github.com/supabase-community/supabase-mcp),
+  [Neon](https://github.com/neondatabase/mcp-server-neon),
+  [Intercom](https://github.com/intercom/intercom-mcp-server), and
+  [Postman](https://learning.postman.com/docs/reference/postman-api/postman-mcp-server/postman-mcp-remote-server).
+  [Slack](https://docs.slack.dev/ai/slack-mcp-server/) and
+  [Vercel](https://vercel.com/docs/agent-resources/vercel-mcp) are marked
+  unavailable because their client-registration requirements are not yet met.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
 - Android tracks each browser sign-in attempt, offers cancellation, and ignores

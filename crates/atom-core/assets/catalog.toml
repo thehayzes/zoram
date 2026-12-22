@@ -15,6 +15,8 @@ display_name = "GitLab"
 category = "Developer tools"
 transport = "remote"
 auth = "oauth"
+url = "https://gitlab.com/api/v4/mcp"
+description = "GitLab.com may require an eligible account; self-hosted GitLab uses its own instance URL."
 icon = "gitlab"
 
 [[servers]]
@@ -41,6 +43,8 @@ display_name = "Slack"
 category = "Communication"
 transport = "remote"
 auth = "oauth"
+url = "https://mcp.slack.com/mcp"
+unavailable_reason = "Slack requires a registered Zoram app and workspace approval; sign-in is not yet available."
 icon = "slack"
 
 [[servers]]
@@ -106,6 +110,104 @@ transport = "remote"
 auth = "none"
 url = "https://learn.microsoft.com/api/mcp"
 icon = "microsoft"
+
+[[servers]]
+id = "cloudflare"
+display_name = "Cloudflare"
+category = "Cloud and hosting"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.cloudflare.com/mcp"
+description = "Tools can change Cloudflare account resources; review permissions and approvals."
+icon = "cloudflare"
+
+[[servers]]
+id = "cloudflare-docs"
+display_name = "Cloudflare Docs"
+category = "Documentation"
+transport = "remote"
+auth = "none"
+url = "https://docs.mcp.cloudflare.com/mcp"
+icon = "cloudflare"
+
+[[servers]]
+id = "openai-docs"
+display_name = "OpenAI Docs"
+category = "Documentation"
+transport = "remote"
+auth = "none"
+url = "https://developers.openai.com/mcp"
+icon = "openai"
+
+[[servers]]
+id = "stripe"
+display_name = "Stripe"
+category = "Finance"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.stripe.com"
+description = "Tools may affect financial data and transactions; carefully review permissions and approvals."
+icon = "stripe"
+
+[[servers]]
+id = "vercel"
+display_name = "Vercel"
+category = "Cloud and hosting"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.vercel.com"
+unavailable_reason = "Vercel requires client metadata or provider approval, which Zoram does not yet have."
+icon = "vercel"
+
+[[servers]]
+id = "netlify"
+display_name = "Netlify"
+category = "Cloud and hosting"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.netlify.com/mcp"
+description = "Tools can change deployments and production resources; review permissions and approvals."
+icon = "netlify"
+
+[[servers]]
+id = "supabase"
+display_name = "Supabase"
+category = "Databases"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.supabase.com/mcp"
+description = "Tools can change databases and production resources; review permissions and approvals."
+icon = "supabase"
+
+[[servers]]
+id = "neon"
+display_name = "Neon"
+category = "Databases"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.neon.tech/mcp"
+description = "Neon recommends this server for development, not production databases."
+icon = "neon"
+
+[[servers]]
+id = "intercom"
+display_name = "Intercom"
+category = "Productivity"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.intercom.com/mcp"
+description = "The official server currently supports US-hosted workspaces."
+icon = "intercom"
+
+[[servers]]
+id = "postman"
+display_name = "Postman"
+category = "Developer tools"
+transport = "remote"
+auth = "oauth"
+url = "https://mcp.postman.com/minimal"
+description = "This is Postman's US endpoint; EU workspaces use a different endpoint and API key."
+icon = "postman"
 
 [[servers]]
 id = "playwright"

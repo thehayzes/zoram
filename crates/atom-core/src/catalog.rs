@@ -14,6 +14,10 @@ pub struct CatalogServer {
     pub transport: String,
     pub auth: String,
     #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub unavailable_reason: Option<String>,
+    #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
@@ -151,7 +155,8 @@ needs_user_input = true
         assert_eq!(json["url"], "https://mcp.linear.app/mcp");
         assert_eq!(json["transport"], "remote");
         assert_eq!(json["auth"], "oauth");
-        assert!(serde_json::to_value(catalog.servers.iter().find(|server| server.id == "gitlab").unwrap()).unwrap()["url"].is_null());
+        let slack = serde_json::to_value(catalog.servers.iter().find(|server| server.id == "slack").unwrap()).unwrap();
+        assert!(slack["unavailable_reason"].as_str().unwrap().contains("registered"));
     }
 
     #[test]

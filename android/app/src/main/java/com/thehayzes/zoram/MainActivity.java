@@ -618,7 +618,12 @@ public class MainActivity extends Activity {
                 if (!name.toLowerCase(java.util.Locale.ROOT).contains(filter)
                         && !category.toLowerCase(java.util.Locale.ROOT).contains(filter)) continue;
                 list.addView(label(name + " · " + category, 16));
+                if (!entry.isNull("description")) list.addView(label(entry.getString("description"), 13));
                 String id = entry.getString("id");
+                if (!entry.isNull("unavailable_reason")) {
+                    list.addView(label(entry.getString("unavailable_reason"), 14));
+                    continue;
+                }
                 if ("home-assistant".equals(id)) {
                     list.addView(button("Set up", v -> editIntegration(object("type", "home_assistant"))));
                     continue;
