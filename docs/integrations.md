@@ -14,9 +14,9 @@ adds a bundled curated catalog and official MCP Registry search.
   URLs or automatically launched.
 - Desktop and Android can search the Registry and add remote HTTP or OAuth
   servers. An anonymous public HTTPS server that responds with a bearer challenge
-  is marked `Needs reconnect`, and its reconnect button starts OAuth discovery
-  using that challenge. API-key fallback and automatically opening sign-in after
-  the initial connection are not yet implemented.
+  starts OAuth discovery using that challenge when connected from Registry search.
+  On later failures, its reconnect button starts discovery. API-key fallback is
+  not yet implemented.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
 - MCP calls require approval by default when their server marks them destructive

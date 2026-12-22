@@ -53,6 +53,7 @@ public class MainActivity extends Activity {
     private AlertDialog approvalDialog;
     private static String approvalRequestId;
     private static String approvalPrompt;
+    private static String pendingRegistryConnect;
     private static boolean running;
     private static boolean thinking;
     private int thinkingFrame;
@@ -310,7 +311,13 @@ public class MainActivity extends Activity {
                 statuses.clear();
                 for (int i = 0; i < items.length(); i++) {
                     JSONObject item = items.getJSONObject(i);
-                    statuses.put(item.getString("id"), item.getString("status"));
+                    String id = item.getString("id");
+                    String state = item.getString("status");
+                    statuses.put(id, state);
+                    if (id.equals(pendingRegistryConnect) && !"Connecting".equals(state)) {
+                        pendingRegistryConnect = null;
+                        if ("Needs reconnect".equals(state)) invoke(object("action", "signin", "id", id));
+                    }
                 }
                 if ("integrations".equals(screen)) showIntegrations();
                 break;
@@ -328,7 +335,10 @@ public class MainActivity extends Activity {
                 showError(event.optString("text"));
                 break;
             case "restore":
-                showError(event.optString("text"));
+                if (!event.optString("text").isEmpty()) {
+                    pendingRegistryConnect = null;
+                    showError(event.optString("text"));
+                }
                 if ("integrations".equals(screen)) showIntegrations();
                 break;
             case "signin_url":
@@ -532,6 +542,7 @@ public class MainActivity extends Activity {
                 "type", oauth ? "mcp_o_auth" : "mcp_http", "enabled", true);
         if (invoke(object("action", "save_integration", "integration", integration))) {
             if (oauth) invoke(object("action", "signin", "id", id));
+            else pendingRegistryConnect = id;
             showIntegrations();
         }
     }
@@ -606,6 +617,10 @@ public class MainActivity extends Activity {
         return result;
     }
     private boolean invoke(JSONObject request) {
+        String action = request.optString("action");
+        if ("save_integration".equals(action) || "delete_integration".equals(action) || "signin".equals(action)) {
+            pendingRegistryConnect = null;
+        }
         try { call(request); return true; }
         catch (Exception e) { showError(e.getMessage()); return false; }
     }

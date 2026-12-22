@@ -227,6 +227,7 @@ enum Action {
     SignIn(Uuid),
     CancelSignIn(Uuid, Uuid),
     AddAndSignIn(Integration),
+    AddAndDetectAuth(Integration),
     Add(Integration),
 }
 
@@ -291,17 +292,17 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     });
                     ui.horizontal_wrapped(|ui| {
                         ui.hyperlink(remote);
-                        if ui.add_enabled(!exists && app.sign_in.is_none(),
+                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_registry_connect.is_none(),
                             egui::Button::new(if exists { "Added" } else { "Connect" })).clicked() {
                             let integration = Integration::new(name, Kind::McpHttp {
                                 url: remote.clone(), token: String::new(),
                             });
                             match integration.validate() {
-                                Ok(()) => action = Some(Action::Add(integration)),
+                                Ok(()) => action = Some(Action::AddAndDetectAuth(integration)),
                                 Err(error) => app.sign_in_error = Some(error),
                             }
                         }
-                        if ui.add_enabled(!exists && app.sign_in.is_none(), egui::Button::new("Connect with OAuth")).clicked() {
+                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_registry_connect.is_none(), egui::Button::new("Connect with OAuth")).clicked() {
                             let integration = Integration::new(name, Kind::McpOAuth {
                                 url: remote.clone(), client_id: String::new(), client_secret: String::new(),
                                 scopes: Vec::new(), callback_port: None,
@@ -328,7 +329,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         logo(ui, name);
                         ui.strong(*name);
                         let exists = app.integrations.iter().any(|i| i.name.eq_ignore_ascii_case(name));
-                        if ui.add_enabled(!exists && app.sign_in.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
+                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_registry_connect.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
                             let mut editor = Editor::blank(name, fields.clone());
                             if instant_anonymous(name) {
                                 match editor.build() {
@@ -388,7 +389,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                         } else {
                             let reconnect = matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect));
                             let label = if reconnect { "Reconnect" } else { "Sign in" };
-                            if ui.add_enabled(app.sign_in.is_none(), egui::Button::new(label)).clicked() {
+                            if ui.add_enabled(app.sign_in.is_none() && app.pending_registry_connect.is_none(), egui::Button::new(label)).clicked() {
                                 action = Some(Action::SignIn(integration.id));
                             }
                         }
@@ -452,6 +453,12 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             app.apply_integrations();
             start_sign_in(app, id);
         }
+        Some(Action::AddAndDetectAuth(integration)) => {
+            let id = integration.id;
+            app.integrations.push(integration);
+            app.apply_integrations();
+            app.pending_registry_connect = Some(id);
+        }
         Some(Action::Add(integration)) => {
             app.integrations.push(integration);
             app.apply_integrations();
@@ -461,7 +468,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
     }
 }
 
-fn start_sign_in(app: &mut AtomApp, id: Uuid) {
+pub(super) fn start_sign_in(app: &mut AtomApp, id: Uuid) {
     let attempt = Uuid::new_v4();
     app.sign_in = Some(super::SignIn { id, attempt, url: None, code: None });
     app.sign_in_error = None;

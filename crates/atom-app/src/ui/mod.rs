@@ -6,7 +6,7 @@ mod integrations;
 mod theme;
 
 use crate::tray::{self, Tray};
-use atom_core::{AgentHandle, Command, Config, Event, Integration, Role, State};
+use atom_core::{AgentHandle, Command, Config, Event, Integration, IntegrationStatus, Role, State};
 use eframe::egui;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
@@ -45,6 +45,7 @@ pub struct AtomApp {
     voice_editor: Option<VoiceEditor>,
     voice_status: HashMap<String, String>,
     sign_in: Option<SignIn>,
+    pending_registry_connect: Option<Uuid>,
     sign_in_error: Option<String>,
     busy: bool,
     error: Option<String>,
@@ -106,6 +107,7 @@ impl AtomApp {
             voice_editor: None,
             voice_status: HashMap::new(),
             sign_in: None,
+            pending_registry_connect: None,
             sign_in_error: None,
             busy: false,
             error: integration_load_error.clone(),
@@ -174,11 +176,15 @@ impl AtomApp {
                     self.error = None;
                 }
                 Event::Integrations(statuses) => {
+                    if let Some(id) = registry_sign_in_on_challenge(&mut self.pending_registry_connect, &statuses) {
+                        integrations::start_sign_in(self, id);
+                    }
                     self.statuses = statuses.into_iter().map(|s| (s.id, s.state)).collect();
                 }
                 Event::IntegrationsRestored { integrations, error } => {
                     self.integrations = integrations;
                     if !error.is_empty() {
+                        self.pending_registry_connect = None;
                         self.error = Some(error);
                     }
                 }
@@ -222,10 +228,12 @@ impl AtomApp {
 
     /// Saves and reconnects after any change to the integration list.
     fn apply_integrations(&mut self) {
+        self.pending_registry_connect = None;
         if self.integration_load_error.is_some() {
             self.error = Some("Integrations could not be loaded. Resolve the credential-store error and restart Zoram before changing them.".into());
             return;
         }
+
         self.agent.send(Command::SetIntegrations(self.integrations.clone()));
     }
 
@@ -269,6 +277,43 @@ impl AtomApp {
             }
             ui.add_space(4.0);
         });
+    }
+}
+
+fn registry_sign_in_on_challenge(pending: &mut Option<Uuid>, statuses: &[IntegrationStatus]) -> Option<Uuid> {
+    let id = (*pending)?;
+    let status = statuses.iter().find(|status| status.id == id)?;
+    match status.state {
+        State::Connecting => None,
+        State::NeedsReconnect => pending.take(),
+        _ => { *pending = None; None }
+    }
+}
+
+#[cfg(test)]
+mod registry_connect_tests {
+    use super::*;
+
+    #[test]
+    fn sign_in_starts_only_for_the_new_servers_auth_challenge() {
+        let id = Uuid::new_v4();
+        let mut pending = Some(id);
+        let status = |id, state| IntegrationStatus { id, state };
+        assert_eq!(registry_sign_in_on_challenge(&mut pending, &[status(Uuid::new_v4(), State::NeedsReconnect)]), None);
+        assert_eq!(registry_sign_in_on_challenge(&mut pending, &[status(id, State::Connecting)]), None);
+        assert_eq!(pending, Some(id));
+        assert_eq!(registry_sign_in_on_challenge(&mut pending, &[status(id, State::NeedsReconnect)]), Some(id));
+        assert_eq!(registry_sign_in_on_challenge(&mut pending, &[status(id, State::NeedsReconnect)]), None);
+    }
+
+    #[test]
+    fn anonymous_success_or_failure_does_not_start_sign_in() {
+        for state in [State::Connected { tools: 1 }, State::Disabled, State::Failed("offline".into())] {
+            let id = Uuid::new_v4();
+            let mut pending = Some(id);
+            assert_eq!(registry_sign_in_on_challenge(&mut pending, &[IntegrationStatus { id, state }]), None);
+            assert_eq!(pending, None);
+        }
     }
 }
 
