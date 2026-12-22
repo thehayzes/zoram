@@ -18,7 +18,7 @@ pub use clips::{ClipServer, ClipStore};
 #[cfg(feature = "voice-pipeline")]
 pub use host::{run_with_engines, VoiceStages};
 #[cfg(feature = "voice-pipeline")]
-pub use pipeline::{run_utterance, AudioInput, PipelineEvent};
+pub use pipeline::{run_utterance, AudioInput, CachedTts, PipelineEvent};
 #[cfg(feature = "voice-pipeline")]
 pub use session::run_satellite_session;
 pub use router::HomeAssistantRouter;

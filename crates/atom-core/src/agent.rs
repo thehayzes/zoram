@@ -196,13 +196,14 @@ async fn run_onnx_voice(
     approvals: Arc<Approvals>,
     emitter: Emitter,
 ) -> anyhow::Result<()> {
-    use crate::voice::{run_with_engines, VoiceStages};
+    use crate::voice::{run_with_engines, CachedTts, VoiceStages};
     use crate::voice_onnx::{initialize_runtime, runtime_path, OnnxStt, OnnxTts, OnnxVad};
     if config.satellites.is_empty() { return Ok(()); }
     emitter.emit(Event::VoiceStatus { name: "Voice".into(), status: "Loading speech models".into() });
     initialize_runtime(&runtime_path(&config.onnx_runtime)?)?;
     let stt = OnnxStt::load(config.stt_model.clone().into()).await?;
     let tts = OnnxTts::load(config.tts_voice.clone().into()).await?;
+    let tts = CachedTts::prepare(tts, &config.ack_phrases).await?;
     emitter.emit(Event::VoiceStatus { name: "Voice".into(), status: "Speech models ready".into() });
     let status = emitter.clone();
     let vad_path = std::path::PathBuf::from(&config.vad_model);

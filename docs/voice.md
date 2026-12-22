@@ -77,6 +77,9 @@ test uses the same fixtures to exercise simulated satellite audio and playback.
 The ignored `agent::tests::real_voice_host_routes_satellite_audio_through_home_assistant`
 test also exercises the agent host with real models and simulated services.
 None of these tests verifies real hardware.
+At startup the ONNX host pre-renders the configured acknowledgement phrases
+and reuses their audio for identical spoken replies. Separate immediate
+acknowledgements and early-ack mode are not yet implemented.
 In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS

@@ -1,4 +1,5 @@
 use anyhow::{bail, Context, Result};
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::mpsc;
 
 use super::{wav_bytes, CaptureResult, Router, Stt, Tts, UtteranceCapture, Vad};
@@ -6,6 +7,51 @@ use super::{wav_bytes, CaptureResult, Router, Stt, Tts, UtteranceCapture, Vad};
 const MAX_TRANSCRIPT_BYTES: usize = 8192;
 const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const AUDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+const MAX_ACK_PHRASES: usize = 16;
+const MAX_ACK_TEXT_BYTES: usize = 256;
+const MAX_ACK_AUDIO_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct CachedTts<T> {
+    inner: T,
+    phrases: Arc<HashMap<String, Vec<u8>>>,
+}
+
+impl<T: Tts> CachedTts<T> {
+    pub async fn prepare(mut inner: T, phrases: &[String]) -> Result<Self> {
+        if phrases.len() > MAX_ACK_PHRASES {
+            bail!("too many acknowledgement phrases (maximum {MAX_ACK_PHRASES})");
+        }
+        let mut prepared = HashMap::new();
+        let mut total = 0usize;
+        for phrase in phrases {
+            let phrase = phrase.trim();
+            if phrase.is_empty() || phrase.len() > MAX_ACK_TEXT_BYTES {
+                bail!("acknowledgement phrases must be nonempty and at most {MAX_ACK_TEXT_BYTES} bytes");
+            }
+            if prepared.contains_key(phrase) {
+                continue;
+            }
+            let audio = inner.synthesize(phrase).await.context("render acknowledgement phrase")?;
+            total = total.saturating_add(audio.len());
+            if audio.is_empty() || total > MAX_ACK_AUDIO_BYTES {
+                bail!("rendered acknowledgement audio is empty or too large");
+            }
+            prepared.insert(phrase.to_owned(), audio);
+        }
+        Ok(Self { inner, phrases: Arc::new(prepared) })
+    }
+}
+
+#[async_trait::async_trait]
+impl<T: Tts> Tts for CachedTts<T> {
+    async fn synthesize(&mut self, text: &str) -> Result<Vec<u8>> {
+        match self.phrases.get(text.trim()) {
+            Some(audio) => Ok(audio.clone()),
+            None => self.inner.synthesize(text).await,
+        }
+    }
+}
 
 pub enum AudioInput {
     Pcm(Vec<u8>),
@@ -74,11 +120,41 @@ pub async fn run_utterance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct SpeechVad;
     struct MockStt;
     struct MockRouter;
     struct MockTts;
+    #[derive(Clone)]
+    struct CountingTts(Arc<AtomicUsize>);
+
+    #[async_trait::async_trait]
+    impl Tts for CountingTts {
+        async fn synthesize(&mut self, text: &str) -> Result<Vec<u8>> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(text.as_bytes().to_vec())
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_phrases_are_prepared_once_and_shared() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut tts = CachedTts::prepare(CountingTts(calls.clone()), &["Done".into(), "Done".into()]).await.unwrap();
+        let mut other = tts.clone();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(tts.synthesize("Done").await.unwrap(), b"Done");
+        assert_eq!(other.synthesize("Done").await.unwrap(), b"Done");
+        assert_eq!(other.synthesize("Different").await.unwrap(), b"Different");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_acknowledgement_settings() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        assert!(CachedTts::prepare(CountingTts(calls.clone()), &[" ".into()]).await.is_err());
+        assert!(CachedTts::prepare(CountingTts(calls), &vec!["Done".into(); MAX_ACK_PHRASES + 1]).await.is_err());
+    }
 
     #[async_trait::async_trait]
     impl Vad for SpeechVad {
