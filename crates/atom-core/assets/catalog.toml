@@ -147,7 +147,7 @@ display_name = "Google Docs"
 category = "Google Workspace"
 transport = "remote"
 auth = "oauth"
-url = "https://docsmcp.googleapis.com/mcp/v1"
+url = "https://docsmcp.googleapis.com/mcp/v1self"
 android_unavailable_reason = "Android setup needs a registered Google OAuth client and Workspace API configuration."
 icon = "google"
 

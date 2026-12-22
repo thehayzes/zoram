@@ -387,12 +387,13 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             }
         }
         let query = app.catalog_query.trim().to_lowercase();
-        let entries = catalog();
-        let bundled = match bundled_catalog() {
-            Ok(catalog) => Some(catalog),
+        let (entries, bundled) = match bundled_catalog().map_err(str::to_owned).and_then(|bundled| {
+            catalog(bundled).map(|entries| (entries, Some(bundled)))
+        }) {
+            Ok(result) => result,
             Err(error) => {
                 ui.colored_label(egui::Color32::RED, format!("Could not load integration availability: {error}"));
-                None
+                (Vec::new(), None)
             }
         };
         for category in ["Google", "Microsoft", "ArtCraft", "Productivity", "Developer tools", "Documentation", "Finance", "Home", "Custom"] {
@@ -432,7 +433,7 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     });
                     if let Some(reason) = unavailable {
                         ui.weak(reason);
-                    } else if ready_to_sign_in(name, &app.integrations) {
+                    } else if ready_to_sign_in(name, fields, &app.integrations) {
                         ui.weak(*instructions);
                     }
                 }
@@ -646,8 +647,8 @@ fn offers_api_key(integration: &Integration, status: Option<&State>) -> bool {
         && matches!(status, Some(State::NeedsReconnect | State::Failed(_)))
 }
 
-fn ready_to_sign_in(name: &str, existing: &[Integration]) -> bool {
-    let mut editor = Editor::blank(name, catalog().into_iter().find(|(n, _, _)| *n == name).map(|(_, _, f)| f).unwrap_or_else(|| oauth_fields("")));
+fn ready_to_sign_in(name: &str, fields: &Fields, existing: &[Integration]) -> bool {
+    let mut editor = Editor::blank(name, fields.clone());
     matches!(prepare(name, &mut editor, existing), Some(Ok(())))
 }
 
@@ -854,43 +855,47 @@ fn craft_fields(app: &str) -> Fields {
     Fields::Stdio { command_line: join_command_line([&command, &"mcp".to_owned()].into_iter()), env_text: String::new() }
 }
 
-fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
-    vec![
+fn catalog(bundled: &atom_core::catalog::Catalog) -> Result<Vec<(&'static str, &'static str, Fields)>, String> {
+    let url = |id: &str| bundled.servers.iter().find(|server| server.id == id)
+        .and_then(|server| server.url.as_deref())
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| format!("Bundled integration {id} has no endpoint."));
+    Ok(vec![
         ("Home Assistant", "Enter your Home Assistant address, then sign in to Home Assistant in your browser.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
-        ("GitHub", "Sign in to GitHub in your browser and approve access. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
-        ("GitLab", "Sign in to GitLab.com. Access may require an eligible account; self-hosted GitLab uses its own instance URL. See https://docs.gitlab.com/user/model_context_protocol/mcp_server/", oauth_fields("https://gitlab.com/api/v4/mcp")),
-        ("Context7", "Sign in to Context7 for up-to-date library documentation.", oauth_fields("https://mcp.context7.com/mcp/oauth")),
-        ("Notion", "Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields("https://mcp.notion.com/mcp")),
-        ("Linear", "Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields("https://mcp.linear.app/mcp")),
-        ("Atlassian", "Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields("https://mcp.atlassian.com/v2/mcp")),
-        ("Figma", "Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields("https://mcp.figma.com/mcp")),
-        ("Slack", "Slack requires a registered Zoram app and workspace approval.", oauth_fields("https://mcp.slack.com/mcp")),
-        ("Google Drive", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://drivemcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/drive")),
-        ("Google Docs", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your documents. The compatible endpoint provides a limited toolset. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://docsmcp.googleapis.com/mcp/v1self", "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents")),
-        ("Google Sheets", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
-        ("Gmail", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://gmailmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
-        ("Google Calendar", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://calendarmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/calendar")),
+        ("GitHub", "Sign in to GitHub in your browser and approve access. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: url("github")?.into(), token: String::new() }),
+        ("GitLab", "Sign in to GitLab.com. Access may require an eligible account; self-hosted GitLab uses its own instance URL. See https://docs.gitlab.com/user/model_context_protocol/mcp_server/", oauth_fields(url("gitlab")?)),
+        ("Context7", "Sign in to Context7 for up-to-date library documentation.", oauth_fields(url("context7")?)),
+        ("Notion", "Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields(url("notion")?)),
+        ("Linear", "Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields(url("linear")?)),
+        ("Atlassian", "Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields(url("atlassian")?)),
+        ("Figma", "Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields(url("figma")?)),
+        ("Slack", "Slack requires a registered Zoram app and workspace approval.", oauth_fields(url("slack")?)),
+        ("Google Drive", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-drive")?, "https://www.googleapis.com/auth/drive")),
+        ("Google Docs", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your documents. The compatible endpoint provides a limited toolset. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-docs")?, "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents")),
+        ("Google Sheets", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-sheets")?, "https://www.googleapis.com/auth/spreadsheets")),
+        ("Gmail", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-gmail")?, "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.compose")),
+        ("Google Calendar", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields(url("google-calendar")?, "https://www.googleapis.com/auth/calendar")),
         ("Microsoft 365 Work IQ", "Microsoft's Work IQ connects to Microsoft 365, including Word, Excel, PowerPoint, Outlook and Teams; available tools depend on your tenant and preview access. Requires Node.js, a Microsoft work account, eligible licensing/billing and tenant administrator consent. Review Microsoft's terms, then run `npx -y @microsoft/workiq@1.0.1 accept-eula` and `npx -y @microsoft/workiq@1.0.1 auth login` in a terminal before connecting. Linux may also require WebKitGTK 4.1. Sign-in from Zoram has not been verified. See https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/cli", Fields::Stdio { command_line: "npx -y @microsoft/workiq@1.0.1 mcp".into(), env_text: String::new() }),
-        ("Microsoft Learn", "Search Microsoft's official documentation without an account.", Fields::Http { url: "https://learn.microsoft.com/api/mcp".into(), token: String::new() }),
-        ("Cloudflare Docs", "Search Cloudflare's official documentation without an account.", Fields::Http { url: "https://docs.mcp.cloudflare.com/mcp".into(), token: String::new() }),
-        ("OpenAI Docs", "Search OpenAI's official developer documentation without an account.", Fields::Http { url: "https://developers.openai.com/mcp".into(), token: String::new() }),
+        ("Microsoft Learn", "Search Microsoft's official documentation without an account.", Fields::Http { url: url("microsoft-learn")?.into(), token: String::new() }),
+        ("Cloudflare Docs", "Search Cloudflare's official documentation without an account.", Fields::Http { url: url("cloudflare-docs")?.into(), token: String::new() }),
+        ("OpenAI Docs", "Search OpenAI's official developer documentation without an account.", Fields::Http { url: url("openai-docs")?.into(), token: String::new() }),
         ("Zoho Mail", "Zoho requires an account-specific MCP server and private URL. In Zoho MCP, configure Zoho Mail and its tools, authorize your account, then paste the generated URL here. Treat it as a password. See https://www.zoho.com/mail/help/mcp/configure-mcp.html", Fields::Http { url: String::new(), token: String::new() }),
         ("WordCraft", "Install WordCraft and its matching CLI. Enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. Headless WordCraft requires read and write roots. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("WordCraft")),
         ("GridCraft", "Install GridCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("GridCraft")),
         ("DeckCraft", "Install DeckCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("DeckCraft")),
-        ("Cloudflare", "Sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields("https://mcp.cloudflare.com/mcp")),
-        ("Netlify", "Sign in and review permissions. Actions can change deployments and production resources. See https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/", oauth_fields("https://mcp.netlify.com/mcp")),
-        ("Stripe", "Sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields("https://mcp.stripe.com")),
-        ("Intercom", "Sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields("https://mcp.intercom.com/mcp")),
-        ("Vercel", "Sign in and review the granted permissions. Actions can affect deployments and production resources. See https://github.com/vercel/vercel-mcp-overview", oauth_fields("https://mcp.vercel.com")),
-        ("Supabase", "Sign in and review permissions. Actions can affect databases and production resources. See https://github.com/supabase/mcp", oauth_fields("https://mcp.supabase.com/mcp")),
-        ("Postman", "Sign in and authorize access. This is Postman's minimal endpoint; the EU server has different authentication requirements. See https://github.com/postmanlabs/postman-mcp-server", oauth_fields("https://mcp.postman.com/minimal")),
-        ("Sentry", "Sign in and review the permissions requested. See https://docs.sentry.io/product/sentry-mcp/", oauth_fields("https://mcp.sentry.dev/mcp")),
-        ("Neon", "Sign in and review the permissions. Database operations can change data; avoid production use without careful review. See https://github.com/neondatabase/mcp-server-neon", oauth_fields("https://mcp.neon.tech/mcp")),
+        ("Cloudflare", "Sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields(url("cloudflare")?)),
+        ("Netlify", "Sign in and review permissions. Actions can change deployments and production resources. See https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/", oauth_fields(url("netlify")?)),
+        ("Stripe", "Sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields(url("stripe")?)),
+        ("Intercom", "Sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields(url("intercom")?)),
+        ("Vercel", "Sign in and review the granted permissions. Actions can affect deployments and production resources. See https://github.com/vercel/vercel-mcp-overview", oauth_fields(url("vercel")?)),
+        ("Supabase", "Sign in and review permissions. Actions can affect databases and production resources. See https://github.com/supabase/mcp", oauth_fields(url("supabase")?)),
+        ("Postman", "Sign in and authorize access. This is Postman's minimal endpoint; the EU server has different authentication requirements. See https://github.com/postmanlabs/postman-mcp-server", oauth_fields(url("postman")?)),
+        ("Sentry", "Sign in and review the permissions requested. See https://docs.sentry.io/product/sentry-mcp/", oauth_fields(url("sentry")?)),
+        ("Neon", "Sign in and review the permissions. Database operations can change data; avoid production use without careful review. See https://github.com/neondatabase/mcp-server-neon", oauth_fields(url("neon")?)),
         ("Custom remote MCP", "Enter a streamable HTTP MCP URL. Zoram will attempt sign-in if the server requests it.", Fields::Http { url: String::new(), token: String::new() }),
         ("Custom OAuth MCP", "Enter a streamable HTTP MCP URL. Dynamic registration or a pre-registered client ID is required.", oauth_fields("")),
         ("Custom local MCP", "Install the server's prerequisites and enter its command and environment variables as instructed by its provider.", Fields::Stdio { command_line: String::new(), env_text: String::new() }),
-    ]
+    ])
 }
 
 fn status_text(state: Option<&State>, enabled: bool) -> (egui::Color32, String) {
@@ -1183,7 +1188,7 @@ mod tests {
 
     #[test]
     fn store_groups_services_and_distinguishes_setup_methods() {
-        let entries = catalog();
+        let entries = catalog(bundled_catalog().unwrap()).unwrap();
         for (name, category) in [
             ("Gmail", "Google"), ("Google Sheets", "Google"),
             ("Microsoft 365 Work IQ", "Microsoft"), ("Microsoft Learn", "Microsoft"),
@@ -1211,6 +1216,17 @@ mod tests {
         assert!(reason("Slack").is_some());
         assert!(reason("Vercel").is_some());
         assert!(reason("Google Docs").is_none());
+    }
+
+    #[test]
+    fn desktop_uses_bundled_endpoints_and_reports_missing_entries() {
+        let mut bundled = bundled_catalog().unwrap().clone();
+        bundled.servers.iter_mut().find(|server| server.id == "linear").unwrap().url = Some("https://example.test/mcp".into());
+        let entries = catalog(&bundled).unwrap();
+        let (_, _, fields) = entries.iter().find(|(name, _, _)| *name == "Linear").unwrap();
+        assert!(matches!(fields, Fields::OAuth { url, .. } if url == "https://example.test/mcp"));
+        bundled.servers.retain(|server| server.id != "linear");
+        assert!(catalog(&bundled).err().unwrap().contains("linear"));
     }
 
     #[test]

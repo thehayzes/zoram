@@ -8,6 +8,9 @@ adds a bundled curated catalog and official MCP Registry search.
 
 - The bundled catalog loader now supports optional icons, launch arguments, scopes,
   and `needs_user_input` metadata while preserving bundled fallback behavior.
+- Desktop and Android use the bundled catalog for curated remote server
+  endpoints. Catalog updates still require a new release; signed remote catalog
+  distribution is not implemented.
 - Official Registry responses are parsed from the `servers[].server` envelope, including
   only valid remote URLs and structured package metadata (`registryType`, `identifier`,
   version, runtime hint and transport). Package entries are never converted into fake
