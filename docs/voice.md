@@ -52,7 +52,8 @@ Voice PE); server-side wake-word requests are rejected. The room label is not
 sent to Home Assistant. For room-aware commands, optionally enter the Home
 Assistant device ID of the corresponding registered device in each satellite's
 settings and assign that device to an area in Home Assistant. Without a device
-ID, specify the room in commands.
+ID, specify the room in commands. In Home Assistant, open the device under
+**Settings > Devices & services > Devices**; its device page URL ends with the ID.
 Voice timers and unsolicited announcements are not yet supported by this host:
 Home Assistant's built-in voice satellite connection and timer delivery cannot
 simply be assumed to work while Zoram owns the voice-assistant subscription.
