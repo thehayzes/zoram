@@ -18,6 +18,8 @@ pub struct CatalogServer {
     #[serde(default)]
     pub unavailable_reason: Option<String>,
     #[serde(default)]
+    pub android_unavailable_reason: Option<String>,
+    #[serde(default)]
     pub url: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
@@ -157,6 +159,9 @@ needs_user_input = true
         assert_eq!(json["auth"], "oauth");
         let slack = serde_json::to_value(catalog.servers.iter().find(|server| server.id == "slack").unwrap()).unwrap();
         assert!(slack["unavailable_reason"].as_str().unwrap().contains("registered"));
+        let docs = serde_json::to_value(catalog.servers.iter().find(|server| server.id == "google-docs").unwrap()).unwrap();
+        assert!(docs["unavailable_reason"].is_null());
+        assert!(docs["android_unavailable_reason"].as_str().unwrap().contains("OAuth"));
     }
 
     #[test]

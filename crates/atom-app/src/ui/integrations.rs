@@ -3,7 +3,14 @@ use atom_core::{Command, Integration, Kind, State};
 use atom_core::discovery::DiscoveryKind;
 use eframe::egui;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use uuid::Uuid;
+
+fn bundled_catalog() -> Result<&'static atom_core::catalog::Catalog, &'static str> {
+    static CATALOG: OnceLock<Result<atom_core::catalog::Catalog, String>> = OnceLock::new();
+    CATALOG.get_or_init(|| atom_core::catalog::Catalog::bundled().map_err(|error| format!("{error:#}")))
+        .as_ref().map_err(String::as_str)
+}
 
 /// The form for adding or editing one integration.
 pub struct Editor {
@@ -371,6 +378,13 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
         }
         let query = app.catalog_query.trim().to_lowercase();
         let entries = catalog();
+        let bundled = match bundled_catalog() {
+            Ok(catalog) => Some(catalog),
+            Err(error) => {
+                ui.colored_label(egui::Color32::RED, format!("Could not load integration availability: {error}"));
+                None
+            }
+        };
         for category in ["Google", "Microsoft", "ArtCraft", "Productivity", "Developer tools", "Documentation", "Finance", "Home", "Custom"] {
             let matching: Vec<_> = entries.iter().filter(|(name, _, _)| {
                 category_for(name) == category && (name.to_lowercase().contains(&query) || category.to_lowercase().contains(&query))
@@ -378,11 +392,14 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
             if matching.is_empty() { continue; }
             egui::CollapsingHeader::new(category).open((!query.is_empty()).then_some(true)).show(ui, |ui| {
                 for (name, instructions, fields) in matching {
+                    let unavailable = bundled.as_ref().and_then(|catalog| catalog.servers.iter()
+                        .find(|server| server.display_name.eq_ignore_ascii_case(name))
+                        .and_then(|server| server.unavailable_reason.as_deref()));
                     ui.horizontal_wrapped(|ui| {
                         logo(ui, name);
                         ui.strong(*name);
                         let exists = app.integrations.iter().any(|i| i.name.eq_ignore_ascii_case(name));
-                        if ui.add_enabled(!exists && app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new(if exists { "Added" } else { "Set up" })).clicked() {
+                        if ui.add_enabled(bundled.is_some() && unavailable.is_none() && !exists && app.sign_in.is_none() && app.pending_auth_discovery.is_none(), egui::Button::new(if exists { "Added" } else if unavailable.is_some() { "Unavailable" } else { "Set up" })).clicked() {
                             let mut editor = Editor::blank(name, fields.clone());
                             if instant_anonymous(name) {
                                 match editor.build() {
@@ -403,7 +420,11 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                             }
                         }
                     });
-                    if ready_to_sign_in(name, &app.integrations) { ui.weak(*instructions); }
+                    if let Some(reason) = unavailable {
+                        ui.weak(reason);
+                    } else if ready_to_sign_in(name, &app.integrations) {
+                        ui.weak(*instructions);
+                    }
                 }
             });
         }
@@ -566,8 +587,8 @@ fn category_for(name: &str) -> &'static str {
         "Google Drive and Docs" | "Google Sheets" | "Gmail" | "Google Calendar" => "Google",
         "Microsoft 365 Work IQ" | "Microsoft Learn" => "Microsoft",
         "WordCraft" | "GridCraft" | "DeckCraft" => "ArtCraft",
-        "Notion" | "Linear" | "Atlassian" | "Figma" | "Intercom" | "Zoho Mail" => "Productivity",
-        "GitHub" | "Cloudflare" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon" => "Developer tools",
+        "Notion" | "Linear" | "Atlassian" | "Figma" | "Intercom" | "Slack" | "Zoho Mail" => "Productivity",
+        "GitHub" | "GitLab" | "Cloudflare" | "Netlify" | "Vercel" | "Supabase" | "Postman" | "Sentry" | "Neon" => "Developer tools",
         "Context7" | "Cloudflare Docs" | "OpenAI Docs" => "Documentation",
         "Stripe" => "Finance",
         "Home Assistant" => "Home",
@@ -827,11 +848,13 @@ fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
     vec![
         ("Home Assistant", "Enter your Home Assistant address, then sign in to Home Assistant in your browser.", Fields::HomeAssistant { url: "http://homeassistant.local:8123".into(), token: String::new() }),
         ("GitHub", "Sign in to GitHub in your browser and approve access. See https://docs.github.com/copilot/how-tos/provide-context/use-mcp/set-up-the-github-mcp-server", Fields::Http { url: "https://api.githubcopilot.com/mcp/".into(), token: String::new() }),
+        ("GitLab", "Sign in to GitLab.com. Access may require an eligible account; self-hosted GitLab uses its own instance URL. See https://docs.gitlab.com/user/model_context_protocol/mcp_server/", oauth_fields("https://gitlab.com/api/v4/mcp")),
         ("Context7", "Sign in to Context7 for up-to-date library documentation.", oauth_fields("https://mcp.context7.com/mcp/oauth")),
         ("Notion", "Sign in and authorize your Notion workspace. See https://developers.notion.com/guides/mcp/get-started-with-mcp", oauth_fields("https://mcp.notion.com/mcp")),
         ("Linear", "Sign in and authorize your Linear workspace. See https://linear.app/docs/mcp", oauth_fields("https://mcp.linear.app/mcp")),
         ("Atlassian", "Sign in to connect Jira and Confluence. Your administrator may need to allow the MCP server. See https://atlassian.github.io/atlassian-mcp-server/", oauth_fields("https://mcp.atlassian.com/v2/mcp")),
         ("Figma", "Sign in and authorize access to Figma. See https://developers.figma.com/docs/figma-mcp-server/", oauth_fields("https://mcp.figma.com/mcp")),
+        ("Slack", "Slack requires a registered Zoram app and workspace approval.", oauth_fields("https://mcp.slack.com/mcp")),
         ("Google Drive", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://drivemcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/drive")),
         ("Google Docs", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your documents. The compatible endpoint provides a limited toolset. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://docsmcp.googleapis.com/mcp/v1self", "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/documents")),
         ("Google Sheets", "Sign in with your Google account. Google Workspace MCP requires a configured Google Cloud project and OAuth client. This grants access to read and change your data in this service. See https://developers.google.com/workspace/guides/configure-mcp-servers", google_fields("https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets")),
@@ -846,6 +869,7 @@ fn catalog() -> Vec<(&'static str, &'static str, Fields)> {
         ("GridCraft", "Install GridCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("GridCraft")),
         ("DeckCraft", "Install DeckCraft and its matching CLI, then enable AI agents in ArtCraft Launcher. Zoram looks in common installation paths; if necessary enter the CLI's full path below. See https://craft.wiki/apps/connect-ai/find-your-app/", craft_fields("DeckCraft")),
         ("Cloudflare", "Sign in and review Cloudflare permissions. Changes can affect production resources. See https://github.com/cloudflare/mcp", oauth_fields("https://mcp.cloudflare.com/mcp")),
+        ("Netlify", "Sign in and review permissions. Actions can change deployments and production resources. See https://docs.netlify.com/build/build-with-ai/agent-setup-guides/agent-setup-overview/", oauth_fields("https://mcp.netlify.com/mcp")),
         ("Stripe", "Sign in and review the granted permissions; actions can affect financial data and transactions. See https://docs.stripe.com/mcp", oauth_fields("https://mcp.stripe.com")),
         ("Intercom", "Sign in and authorize your workspace. The official MCP server supports US-hosted workspaces. See https://github.com/intercom/intercom-mcp-server", oauth_fields("https://mcp.intercom.com/mcp")),
         ("Vercel", "Sign in and review the granted permissions. Actions can affect deployments and production resources. See https://github.com/vercel/vercel-mcp-overview", oauth_fields("https://mcp.vercel.com")),
@@ -1155,6 +1179,7 @@ mod tests {
             ("Microsoft 365 Work IQ", "Microsoft"), ("Microsoft Learn", "Microsoft"),
             ("WordCraft", "ArtCraft"), ("GridCraft", "ArtCraft"), ("DeckCraft", "ArtCraft"),
             ("Zoho Mail", "Productivity"), ("OpenAI Docs", "Documentation"),
+            ("GitLab", "Developer tools"), ("Netlify", "Developer tools"),
         ] {
             assert!(entries.iter().any(|(entry, _, _)| *entry == name));
             assert_eq!(category_for(name), category);
@@ -1165,6 +1190,17 @@ mod tests {
         assert_eq!(prepare("Custom OAuth MCP", &mut custom, &[]), None);
         assert!(instant_anonymous("Microsoft Learn"));
         assert!(!instant_anonymous("Zoho Mail"));
+    }
+
+    #[test]
+    fn bundled_availability_distinguishes_platform_specific_gaps() {
+        let bundled = bundled_catalog().unwrap();
+        let reason = |name: &str| bundled.servers.iter()
+            .find(|server| server.display_name == name).unwrap()
+            .unavailable_reason.as_deref();
+        assert!(reason("Slack").is_some());
+        assert!(reason("Vercel").is_some());
+        assert!(reason("Google Docs").is_none());
     }
 
     #[test]

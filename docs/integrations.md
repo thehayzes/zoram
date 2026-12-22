@@ -45,7 +45,8 @@ adds a bundled curated catalog and official MCP Registry search.
   [Postman](https://learning.postman.com/docs/reference/postman-api/postman-mcp-server/postman-mcp-remote-server).
   [Slack](https://docs.slack.dev/ai/slack-mcp-server/) and
   [Vercel](https://vercel.com/docs/agent-resources/vercel-mcp) are marked
-  unavailable because their client-registration requirements are not yet met.
+  unavailable on desktop and Android because their client-registration
+  requirements are not yet met.
 - Google Workspace publishes official MCP servers for Gmail, Drive, Calendar,
   Docs and Sheets. Android catalog sign-in for these is not yet implemented:
   Google requires a registered OAuth client and API configuration, and does not

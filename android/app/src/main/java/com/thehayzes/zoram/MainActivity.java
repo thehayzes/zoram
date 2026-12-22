@@ -624,6 +624,10 @@ public class MainActivity extends Activity {
                     list.addView(label(entry.getString("unavailable_reason"), 14));
                     continue;
                 }
+                if (!entry.isNull("android_unavailable_reason")) {
+                    list.addView(label(entry.getString("android_unavailable_reason"), 14));
+                    continue;
+                }
                 if ("home-assistant".equals(id)) {
                     list.addView(button("Set up", v -> editIntegration(object("type", "home_assistant"))));
                     continue;
