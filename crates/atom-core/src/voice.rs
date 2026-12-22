@@ -54,6 +54,10 @@ pub trait Tts: Send + Sync {
 #[async_trait::async_trait]
 pub trait Router: Send + Sync {
     async fn route(&mut self, transcript: &str) -> Result<String>;
+
+    fn conversation_id(&self) -> Option<&str> {
+        None
+    }
 }
 
 #[cfg(feature = "voice-pipeline")]

@@ -87,8 +87,8 @@ impl<R> HomeAssistantRouter<R> {
             .context("Home Assistant returned no spoken response")?;
         self.conversation_id = if result.get("continue_conversation").and_then(Value::as_bool) == Some(true) {
             Some(result.get("conversation_id").and_then(Value::as_str)
-                .filter(|id| !id.is_empty())
-                .context("Home Assistant did not provide a conversation ID")?.to_owned())
+                .filter(|id| !id.is_empty() && id.len() <= 1024)
+                .context("Home Assistant did not provide a valid conversation ID")?.to_owned())
         } else {
             None
         };
@@ -106,6 +106,10 @@ impl<R: Router> Router for HomeAssistantRouter<R> {
             Some(speech) => Ok(speech),
             None => self.fallback.route(transcript).await,
         }
+    }
+
+    fn conversation_id(&self) -> Option<&str> {
+        self.conversation_id.as_deref()
     }
 }
 
@@ -180,7 +184,9 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut router = HomeAssistantRouter::new(&url, "test-token", Fallback(calls.clone())).unwrap();
         assert_eq!(router.route("Turn on the light").await.unwrap(), "Done");
+        assert_eq!(router.conversation_id(), Some("conversation-one"));
         assert_eq!(router.route("Is it on?").await.unwrap(), "Yes");
+        assert_eq!(router.conversation_id(), None);
         let requests = server.await.unwrap();
         assert!(requests[0].get("conversation_id").is_none());
         assert_eq!(requests[1]["conversation_id"], "conversation-one");

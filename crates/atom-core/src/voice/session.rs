@@ -221,8 +221,12 @@ async fn utterance(
                         event(client, 4, &[("text", &text)]).await?;
                         event(client, 5, &[]).await?;
                     }
-                    Some(PipelineEvent::Response(text)) => {
-                        event(client, 6, &[]).await?;
+                    Some(PipelineEvent::Response { text, conversation_id }) => {
+                        if let Some(id) = conversation_id.as_deref() {
+                            event(client, 6, &[("conversation_id", id), ("continue_conversation", "1")]).await?;
+                        } else {
+                            event(client, 6, &[("conversation_id", ""), ("continue_conversation", "0")]).await?;
+                        }
                         event(client, 7, &[("text", &text)]).await?;
                     }
                     Some(PipelineEvent::Audio(wav)) => {
@@ -336,6 +340,10 @@ mod tests {
         async fn route(&mut self, transcript: &str) -> Result<String> {
             assert_eq!(transcript, "turn on light");
             Ok("Done".into())
+        }
+
+        fn conversation_id(&self) -> Option<&str> {
+            Some("conversation-one")
         }
     }
     #[async_trait::async_trait]
@@ -538,6 +546,10 @@ mod tests {
                 kinds.push(event.event_type);
                 if event.event_type == 4 {
                     assert_eq!(event.data[0].value, "turn on light");
+                }
+                if event.event_type == 6 {
+                    assert!(event.data.iter().any(|item| item.name == "conversation_id" && item.value == "conversation-one"));
+                    assert!(event.data.iter().any(|item| item.name == "continue_conversation" && item.value == "1"));
                 }
                 if event.event_type == 8 {
                     url = event

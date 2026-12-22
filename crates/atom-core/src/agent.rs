@@ -179,6 +179,13 @@ impl crate::voice::Router for AgentVoiceRouter {
             Self::HomeAssistant(router) => crate::voice::Router::route(router, transcript).await,
         }
     }
+
+    fn conversation_id(&self) -> Option<&str> {
+        match self {
+            Self::Direct(router) => crate::voice::Router::conversation_id(router),
+            Self::HomeAssistant(router) => crate::voice::Router::conversation_id(router),
+        }
+    }
 }
 
 #[cfg(feature = "voice-onnx")]

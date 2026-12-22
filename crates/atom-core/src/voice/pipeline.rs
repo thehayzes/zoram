@@ -15,7 +15,7 @@ pub enum AudioInput {
 pub enum PipelineEvent {
     CaptureEnded,
     Transcript(String),
-    Response(String),
+    Response { text: String, conversation_id: Option<String> },
     Audio(Vec<u8>),
     NoSpeech,
 }
@@ -59,7 +59,10 @@ pub async fn run_utterance(
     if response.trim().is_empty() || response.len() > MAX_TRANSCRIPT_BYTES {
         bail!("voice response is empty or too large");
     }
-    output.send(PipelineEvent::Response(response.clone())).await.context("voice event channel closed")?;
+    output.send(PipelineEvent::Response {
+        text: response.clone(),
+        conversation_id: router.conversation_id().map(str::to_owned),
+    }).await.context("voice event channel closed")?;
     let audio = tts.synthesize(&response).await.context("voice synthesis failed")?;
     if audio.is_empty() || audio.len() > MAX_AUDIO_BYTES {
         bail!("synthesized audio is empty or too large");
@@ -118,7 +121,7 @@ mod tests {
         input_tx.send(AudioInput::End).await.unwrap();
         assert!(matches!(event_rx.recv().await, Some(PipelineEvent::CaptureEnded)));
         assert!(matches!(event_rx.recv().await, Some(PipelineEvent::Transcript(text)) if text == "turn on the light"));
-        assert!(matches!(event_rx.recv().await, Some(PipelineEvent::Response(text)) if text == "Done"));
+        assert!(matches!(event_rx.recv().await, Some(PipelineEvent::Response { text, conversation_id: None }) if text == "Done"));
         assert!(matches!(event_rx.recv().await, Some(PipelineEvent::Audio(audio)) if audio == [1, 2, 3]));
         task.await.unwrap().unwrap();
     }
