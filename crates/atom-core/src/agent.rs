@@ -122,6 +122,24 @@ impl Approvals {
     }
 }
 
+fn apply_sign_in(integrations: &mut [Integration], id: uuid::Uuid, token: Option<&str>) {
+    for integration in integrations.iter_mut().filter(|integration| integration.id == id) {
+        if let Some(token) = token {
+            match &mut integration.kind {
+                crate::Kind::HomeAssistant { token: slot, .. } | crate::Kind::McpHttp { token: slot, .. } => *slot = token.to_owned(),
+                _ => {}
+            }
+        } else if integration.can_discover_oauth() {
+            if let crate::Kind::McpHttp { url, .. } = &integration.kind {
+                integration.kind = crate::Kind::McpOAuth {
+                    url: url.clone(), client_id: String::new(), client_secret: String::new(),
+                    scopes: Vec::new(), callback_port: None,
+                };
+            }
+        }
+    }
+}
+
 struct Agent {
     config: Config,
     client: reqwest::Client,
@@ -136,7 +154,8 @@ struct Agent {
     voice: Option<JoinHandle<()>>,
     integrations: Vec<Integration>,
     emitter: Emitter,
-    connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>)>,
+    connected: UnboundedSender<(u64, Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>)>,
+    auth_challenges: HashMap<uuid::Uuid, String>,
     tool_changes: Arc<tokio::sync::Notify>,
     connection_generation: u64,
     install_done: UnboundedSender<()>,
@@ -221,6 +240,7 @@ impl Agent {
     }
 
     fn reconnect(&mut self) {
+        self.auth_challenges.clear();
         self.connection_generation = self.connection_generation.wrapping_add(1);
         if let Some(previous) = self.connecting.take() {
             previous.abort();
@@ -240,8 +260,8 @@ impl Agent {
         let changes = self.tool_changes.clone();
         let generation = self.connection_generation;
         self.connecting = Some(tokio::spawn(async move {
-            let (tools, statuses) = tools::connect_with_changes(&list, changes).await;
-            let _ = done.send((generation, tools, statuses));
+            let (tools, statuses, challenges) = tools::connect_with_changes(&list, changes).await;
+            let _ = done.send((generation, tools, statuses, challenges));
         }));
     }
 
@@ -309,7 +329,7 @@ impl Agent {
                         let (url, client_id, client_secret, scopes, callback_port) =
                             (url.clone(), client_id.clone(), client_secret.clone(), scopes.clone(), *callback_port);
                         tokio::spawn(async move {
-                            let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, |url| {
+                            let result = crate::oauth::authorize(id, &url, &client_id, &client_secret, &scopes, callback_port, None, |url| {
                                 emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
                             }).await.map(|()| None).map_err(|error| format!("{error:#}"));
                             let _ = done.send((id, attempt, result));
@@ -334,6 +354,16 @@ impl Agent {
                                 emitter.emit(Event::IntegrationSignInCode { id, attempt, code });
                                 emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
                             }).await.map(Some).map_err(|error| format!("{error:#}"));
+                            let _ = done.send((id, attempt, result));
+                        })
+                    }
+                    crate::Kind::McpHttp { url, .. } if integration.can_discover_oauth() => {
+                        let url = url.clone();
+                        let challenge = self.auth_challenges.get(&id).cloned();
+                        tokio::spawn(async move {
+                            let result = crate::oauth::authorize(id, &url, "", "", &[], None, challenge.as_deref(), |url| {
+                                emitter.emit(Event::IntegrationSignInUrl { id, attempt, url });
+                            }).await.map(|()| None).map_err(|error| format!("{error:#}"));
                             let _ = done.send((id, attempt, result));
                         })
                     }
@@ -388,6 +418,7 @@ async fn run(
         integrations,
         emitter,
         connected: connected_tx,
+        auth_challenges: HashMap::new(),
         tool_changes: Arc::new(tokio::sync::Notify::new()),
         connection_generation: 0,
         install_done: install_done_tx,
@@ -413,11 +444,12 @@ async fn run(
                 Some(command) => agent.on_command(command).await,
                 None => break,
             },
-            Some((generation, tools, statuses)) = connected_rx.recv() => {
+            Some((generation, tools, statuses, challenges)) = connected_rx.recv() => {
                 if generation == agent.connection_generation {
                     agent.connecting = None;
                     if !refresh_pending {
                         agent.tools = Arc::new(tools);
+                        agent.auth_challenges = challenges;
                         tools_invalidated = false;
                         agent.emitter.emit(Event::Integrations(statuses));
                     }
@@ -440,19 +472,15 @@ async fn run(
             Some((id, attempt, result)) = sign_in_done_rx.recv() => {
                 if agent.sign_ins.get(&id).is_some_and(|(current, _)| *current == attempt) {
                     agent.sign_ins.remove(&id);
+                    let mut updated = agent.integrations.clone();
                     let mut result = result.map(|token| {
-                        if let Some(token) = token {
-                            for integration in agent.integrations.iter_mut().filter(|i| i.id == id) {
-                                match &mut integration.kind {
-                                    crate::Kind::HomeAssistant { token: slot, .. } | crate::Kind::McpHttp { token: slot, .. } => *slot = token.clone(),
-                                    _ => {}
-                                }
-                            }
-                        }
+                        apply_sign_in(&mut updated, id, token.as_deref());
                     });
                     if result.is_ok() {
-                        if let Err(error) = integrations::save(&agent.integrations) {
+                        if let Err(error) = integrations::save(&updated) {
                             result = Err(format!("Signed in, but could not save the credentials: {error:#}"));
+                        } else {
+                            agent.integrations = updated;
                         }
                     }
                     let succeeded = result.is_ok();
@@ -661,6 +689,19 @@ mod tests {
         approvals.answer(second_id, false);
         assert!(!second.await.unwrap());
         assert!(matches!(next_event(&receiver).await, Event::ApprovalClosed { id } if id == second_id));
+    }
+
+    #[test]
+    fn successful_discovered_sign_in_preserves_integration_identity() {
+        let integration = Integration::new("Server", crate::Kind::McpHttp {
+            url: "https://example.com/mcp".into(), token: String::new(),
+        });
+        let id = integration.id;
+        let mut integrations = vec![integration];
+        apply_sign_in(&mut integrations, id, None);
+        assert_eq!(integrations[0].id, id);
+        assert!(matches!(&integrations[0].kind, crate::Kind::McpOAuth { url, client_id, .. }
+            if url == "https://example.com/mcp" && client_id.is_empty()));
     }
 
     fn assistant_with_call() -> Message {

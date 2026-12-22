@@ -39,6 +39,23 @@ impl rmcp::ClientHandler for McpHandler {
 type McpService = RunningService<RoleClient, McpHandler>;
 type McpClient = Arc<McpConnection>;
 
+enum ConnectError {
+    AuthenticationRequired(String),
+    Message(String),
+}
+
+impl From<String> for ConnectError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for ConnectError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_owned())
+    }
+}
+
 struct McpConnection {
     service: McpService,
     subscription: Option<tokio::task::JoinHandle<()>>,
@@ -232,35 +249,37 @@ fn voice_terms(text: &str) -> HashSet<String> {
 /// Connects every enabled integration at once. Failures are reported per
 /// integration and never stop the others.
 pub async fn connect(integrations: &[Integration]) -> (Tools, Vec<IntegrationStatus>) {
-    connect_with_notes(integrations, crate::memory::Notes::default_dir(), McpHandler::default()).await
+    let (tools, statuses, _) = connect_with_notes(integrations, crate::memory::Notes::default_dir(), McpHandler::default()).await;
+    (tools, statuses)
 }
 
 pub(crate) async fn connect_with_changes(
     integrations: &[Integration],
     tool_changes: Arc<tokio::sync::Notify>,
-) -> (Tools, Vec<IntegrationStatus>) {
+) -> (Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>) {
     connect_with_notes(integrations, crate::memory::Notes::default_dir(), McpHandler { tool_changes: Some(tool_changes) }).await
 }
 
-async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std::path::PathBuf>, handler: McpHandler) -> (Tools, Vec<IntegrationStatus>) {
+async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std::path::PathBuf>, handler: McpHandler) -> (Tools, Vec<IntegrationStatus>, HashMap<uuid::Uuid, String>) {
     crate::oauth::ensure_tls_provider();
     let attempts = join_all(integrations.iter().map(|integration| {
         let handler = handler.clone();
         async move {
             if !integration.enabled {
-                return (State::Disabled, None);
+                return (State::Disabled, None, None);
             }
             let timeout = if matches!(integration.kind, Kind::Browser { .. }) { Duration::from_secs(120) } else { CONNECT_TIMEOUT };
             let secrets = private_secrets(integration);
-            match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets, handler)).await {
-                Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools))),
-                Ok(Err(error)) if matches!(integration.kind, Kind::McpOAuth { .. })
+            match tokio::time::timeout(timeout, connect_one(&integration.kind, integration.id, &secrets, handler, integration.can_discover_oauth())).await {
+                Ok(Ok((backend, tools))) => (State::Connected { tools: tools.len() }, Some((backend, tools)), None),
+                Ok(Err(ConnectError::AuthenticationRequired(challenge))) => (State::NeedsReconnect, None, Some(challenge)),
+                Ok(Err(ConnectError::Message(error))) if matches!(integration.kind, Kind::McpOAuth { .. })
                     && (error.contains("Sign in") || error.contains("AuthorizationRequired") || error.contains("authorization required")) =>
                 {
-                    (State::NeedsReconnect, None)
+                    (State::NeedsReconnect, None, None)
                 }
-                Ok(Err(error)) => (State::Failed(redact(error, &secrets)), None),
-                Err(_) => (State::Failed("timed out while connecting".into()), None),
+                Ok(Err(ConnectError::Message(error))) => (State::Failed(redact(error, &secrets)), None, None),
+                Err(_) => (State::Failed("timed out while connecting".into()), None, None),
             }
         }
     }))
@@ -268,7 +287,11 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
 
     let mut tools = Tools::default();
     let mut statuses = Vec::new();
-    for (integration, (state, connected)) in integrations.iter().zip(attempts) {
+    let mut challenges = HashMap::new();
+    for (integration, (state, connected, challenge)) in integrations.iter().zip(attempts) {
+        if let Some(challenge) = challenge {
+            challenges.insert(integration.id, challenge);
+        }
         statuses.push(IntegrationStatus { id: integration.id, state });
         if let Some((backend, defs)) = connected {
             let backend = Arc::new(backend);
@@ -289,7 +312,7 @@ async fn connect_with_notes(integrations: &[Integration], notes_dir: Option<std:
             tools.add("atom", backend.clone(), def, false);
         }
     }
-    (tools, statuses)
+    (tools, statuses, challenges)
 }
 
 impl Tools {
@@ -356,11 +379,11 @@ fn redact_value(value: &mut Value, secrets: &[String]) {
     }
 }
 
-async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: McpHandler) -> Result<(Backend, Vec<ToolDef>), String> {
+async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: McpHandler, auto_oauth: bool) -> Result<(Backend, Vec<ToolDef>), ConnectError> {
     match kind {
-        Kind::HomeAssistant { token, .. } if token.trim().is_empty() => Err("Sign in required. Select Sign in in Settings.".into()),
+        Kind::HomeAssistant { token, .. } if token.trim().is_empty() => Err(ConnectError::Message("Sign in required. Select Sign in in Settings.".into())),
         Kind::McpHttp { url, token } if token.trim().is_empty() && crate::login::is_github_mcp(url) => {
-            Err("Sign in required. Select Sign in in Settings.".into())
+            Err(ConnectError::Message("Sign in required. Select Sign in in Settings.".into()))
         }
         Kind::HomeAssistant { url, token } => {
             let ha = HomeAssistant::connect(url, token).await?;
@@ -371,7 +394,7 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: M
         Kind::Computer { .. } => Ok((Backend::Computer(Computer::default()), Computer::tools())),
         #[cfg(target_os = "android")]
         Kind::Computer { .. } | Kind::Browser { .. } | Kind::McpStdio { .. } =>
-            Err("This desktop integration is not available on Android.".into()),
+            Err(ConnectError::Message("This desktop integration is not available on Android.".into())),
         #[cfg(not(target_os = "android"))]
         Kind::Browser { .. } => {
             let dir = crate::memory::Notes::default_dir().ok_or("no data directory available for browser output")?.join("browser-output");
@@ -398,11 +421,11 @@ async fn connect_one(kind: &Kind, id: uuid::Uuid, secrets: &[String], handler: M
         }
         Kind::McpHttp { url, token } => {
             let changes = handler.tool_changes.clone();
-            let client = McpConnection::new(mcp_http(url, token, handler).await?, changes).await?;
+            let client = McpConnection::new(mcp_http(url, token, handler, auto_oauth).await?, changes).await?;
             let (mut defs, destructive) = list_mcp_tools(&client.service).await?;
             for def in &mut defs {
                 if redact(def.name.clone(), secrets) != def.name {
-                    return Err("MCP server exposed a private credential in a tool name.".into());
+                    return Err(ConnectError::Message("MCP server exposed a private credential in a tool name.".into()));
                 }
                 def.description = redact(std::mem::take(&mut def.description), secrets);
                 redact_value(&mut def.schema, secrets);
@@ -452,7 +475,7 @@ async fn mcp_stdio(
     handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
 }
 
-async fn mcp_http(url: &str, token: &str, handler: McpHandler) -> Result<McpService, String> {
+async fn mcp_http(url: &str, token: &str, handler: McpHandler, auto_oauth: bool) -> Result<McpService, ConnectError> {
     use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
     use rmcp::transport::StreamableHttpClientTransport;
     use rmcp::ServiceExt;
@@ -462,7 +485,26 @@ async fn mcp_http(url: &str, token: &str, handler: McpHandler) -> Result<McpServ
         config = config.auth_header(token.trim().to_owned());
     }
     let transport = StreamableHttpClientTransport::from_config(config);
-    handler.serve(transport).await.map_err(|e| format!("MCP handshake failed: {e}"))
+    handler.serve(transport).await.map_err(|error| {
+        if auto_oauth {
+            if let Some(challenge) = bearer_challenge(&error) {
+                return ConnectError::AuthenticationRequired(challenge.to_owned());
+            }
+        }
+        ConnectError::Message(format!("MCP handshake failed: {error}"))
+    })
+}
+
+fn bearer_challenge(error: &rmcp::service::ClientInitializeError) -> Option<&str> {
+    use rmcp::transport::streamable_http_client::StreamableHttpError;
+    let rmcp::service::ClientInitializeError::TransportError { error, .. } = error else { return None };
+    let Some(StreamableHttpError::AuthRequired(challenge)) =
+        error.error.downcast_ref::<StreamableHttpError<reqwest_mcp::Error>>()
+    else { return None };
+    let header = challenge.www_authenticate_header.as_str();
+    header.split_whitespace().next()
+        .filter(|scheme| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|_| header)
 }
 
 fn mcp_needs_approval(annotations: Option<&rmcp::model::ToolAnnotations>) -> bool {
@@ -592,6 +634,37 @@ fn truncate(mut text: String, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn anonymous_bearer_challenge_is_detected_without_misclassifying_basic_auth() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::oauth::ensure_tls_provider();
+        for (challenge, enabled, expected) in [
+            ("Bearer resource_metadata=\"https://example.com/metadata\"", true, true),
+            ("Basic realm=\"example\"", true, false),
+            ("Bearer", false, false),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 4096];
+                socket.read(&mut buffer).await.unwrap();
+                let response = format!("HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let error = match mcp_http(&format!("http://{address}/mcp"), "", McpHandler::default(), enabled).await {
+                Ok(_) => panic!("server unexpectedly accepted the handshake"),
+                Err(error) => error,
+            };
+            match error {
+                ConnectError::AuthenticationRequired(header) if expected => assert_eq!(header, challenge),
+                ConnectError::Message(_) if !expected => {}
+                _ => panic!("unexpected authentication classification"),
+            }
+            server.await.unwrap();
+        }
+    }
+
     #[test]
     fn voice_tool_shortlist_matches_request_without_unrelated_schemas() {
         let tools = Tools {
@@ -665,7 +738,7 @@ mod tests {
     #[tokio::test]
     async fn model_can_save_preferences_and_memory() {
         let dir = std::env::temp_dir().join(format!("atom-e2e-{}", uuid::Uuid::new_v4()));
-        let (tools, _) = connect_with_notes(&[], Some(dir.clone()), McpHandler::default()).await;
+        let (tools, _, _) = connect_with_notes(&[], Some(dir.clone()), McpHandler::default()).await;
         let out = tools.call("atom__preferences_add", r#"{"entry":"Call me Sam"}"#).await;
         assert_eq!(out.text, "Saved to user preferences.");
         tools.call("atom__memory_add", r#"{"entry":"Wifi is in the garage"}"#).await;

@@ -93,6 +93,15 @@ impl Integration {
         }
     }
 
+    /// An anonymous HTTPS server can be upgraded to OAuth after a bearer challenge.
+    pub fn can_discover_oauth(&self) -> bool {
+        match &self.kind {
+            Kind::McpHttp { url, token } => !self.private_url && token.trim().is_empty()
+                && !crate::login::is_github_mcp(url) && crate::oauth::validate_url(url).is_ok(),
+            _ => false,
+        }
+    }
+
     /// Whether credentials are still missing, so the first step is signing in.
     pub fn signed_out(&self) -> bool {
         match &self.kind {
@@ -223,6 +232,23 @@ pub struct IntegrationStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_oauth_is_limited_to_anonymous_public_https_urls() {
+        let mut integration = Integration::new("Server", Kind::McpHttp {
+            url: "https://example.com/mcp".into(), token: String::new(),
+        });
+        assert!(integration.can_discover_oauth());
+        integration.private_url = true;
+        assert!(!integration.can_discover_oauth());
+        integration.private_url = false;
+        integration.kind = Kind::McpHttp { url: "https://example.com/mcp".into(), token: "key".into() };
+        assert!(!integration.can_discover_oauth());
+        integration.kind = Kind::McpHttp { url: "http://example.com/mcp".into(), token: String::new() };
+        assert!(!integration.can_discover_oauth());
+        integration.kind = Kind::McpHttp { url: "https://user:password@example.com/mcp".into(), token: String::new() };
+        assert!(!integration.can_discover_oauth());
+    }
 
     #[test]
     fn json_round_trip_keeps_kind() {

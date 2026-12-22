@@ -378,7 +378,9 @@ fn list(ui: &mut egui::Ui, app: &mut AtomApp) {
                     if ui.button("Edit").clicked() {
                         action = Some(Action::Edit(index));
                     }
-                    if integration.browser_sign_in() && integration.enabled {
+                    let needs_oauth = integration.can_discover_oauth()
+                        && matches!(app.statuses.get(&integration.id), Some(State::NeedsReconnect));
+                    if (integration.browser_sign_in() || needs_oauth) && integration.enabled {
                         if let Some(sign_in) = app.sign_in.as_ref().filter(|s| s.id == integration.id) {
                             if ui.button("Cancel sign-in").clicked() {
                                 action = Some(Action::CancelSignIn(sign_in.id, sign_in.attempt));

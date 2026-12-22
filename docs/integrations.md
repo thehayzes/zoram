@@ -12,9 +12,11 @@ adds a bundled curated catalog and official MCP Registry search.
   only valid remote URLs and structured package metadata (`registryType`, `identifier`,
   version, runtime hint and transport). Package entries are never converted into fake
   URLs or automatically launched.
-- Desktop and Android can search the Registry and add a remote result as either
-  an anonymous HTTP server or an OAuth server. The user must currently choose
-  between these modes; automatic authentication detection is not implemented.
+- Desktop and Android can search the Registry and add remote HTTP or OAuth
+  servers. An anonymous public HTTPS server that responds with a bearer challenge
+  is marked `Needs reconnect`, and its reconnect button starts OAuth discovery
+  using that challenge. API-key fallback and automatically opening sign-in after
+  the initial connection are not yet implemented.
 - OAuth refresh failures are surfaced to desktop and Android clients as
   `Needs reconnect`, where browser sign-in is available.
 - MCP calls require approval by default when their server marks them destructive

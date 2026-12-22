@@ -323,7 +323,7 @@ pub fn remove(id: Uuid) -> Result<()> {
     remove_file(&credential_path(id)?)
 }
 
-fn validate_url(url: &str) -> Result<()> {
+pub(crate) fn validate_url(url: &str) -> Result<()> {
     let url = reqwest::Url::parse(url).context("invalid MCP URL")?;
     if url.scheme() != "https" || url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
         bail!("OAuth requires an HTTPS MCP URL without embedded credentials");
@@ -360,12 +360,13 @@ pub async fn authorize(
     client_secret: &str,
     scopes: &[String],
     callback_port: Option<u16>,
+    challenge: Option<&str>,
     show_url: impl FnOnce(String),
 ) -> Result<()> {
     ensure_tls_provider();
     validate_url(url)?;
     let manager = AuthorizationManager::new(url).await?;
-    authorize_with_manager(credential_store(id, url)?, client_id, client_secret, scopes, callback_port, manager, show_url).await
+    authorize_with_manager(credential_store(id, url)?, client_id, client_secret, scopes, callback_port, challenge, manager, show_url).await
 }
 
 async fn authorize_with_manager(
@@ -374,6 +375,7 @@ async fn authorize_with_manager(
     client_secret: &str,
     scopes: &[String],
     callback_port: Option<u16>,
+    challenge: Option<&str>,
     mut manager: AuthorizationManager,
     show_url: impl FnOnce(String),
 ) -> Result<()> {
@@ -386,6 +388,9 @@ async fn authorize_with_manager(
     manager.set_credential_store(store);
     let mut state = OAuthState::Unauthorized(manager);
     let mut request = AuthorizationRequest::new(&redirect).with_client_name("Zoram");
+    if let Some(challenge) = challenge {
+        request = request.with_challenge(challenge);
+    }
     if !client_id.trim().is_empty() {
         request = request.with_preregistered_client(client_id.trim());
     }
@@ -472,8 +477,8 @@ mod tests {
                     }
                     let text = String::from_utf8_lossy(&data);
                     let first = text.lines().next().unwrap();
-                    let (status, body) = if first.contains("/.well-known/oauth-protected-resource") {
-                        ("200 OK", serde_json::json!({"resource":format!("{base}/mcp"),"authorization_servers":[base],"scopes_supported":["mcp"]}).to_string())
+                    let (status, body) = if first.contains("/.well-known/oauth-protected-resource") || first.starts_with("GET /custom-metadata ") {
+                        ("200 OK", serde_json::json!({"resource":format!("{base}/mcp"),"authorization_servers":[base],"scopes_supported":["mcp", "from-challenge"]}).to_string())
                     } else if first.contains("/.well-known/oauth-authorization-server") {
                         ("200 OK", serde_json::json!({
                             "issuer":base,
@@ -542,8 +547,9 @@ mod tests {
             let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
             let (send, receive) = oneshot::channel();
             let login_store = store.clone();
+            let challenge = format!("Bearer resource_metadata=\"{base}/custom-metadata\", scope=\"from-challenge\"");
             let task = tokio::spawn(async move {
-                authorize_with_manager(CredentialStoreImpl::File(login_store), "", "", &[], None, manager, |url| { let _ = send.send(url); }).await
+                authorize_with_manager(CredentialStoreImpl::File(login_store), "", "", &[], None, Some(&challenge), manager, |url| { let _ = send.send(url); }).await
             });
             let auth_url = match tokio::time::timeout(std::time::Duration::from_secs(10), receive).await.unwrap() {
                 Ok(url) => url,
@@ -552,6 +558,7 @@ mod tests {
             let parsed = reqwest::Url::parse(&auth_url).unwrap();
             let pairs: std::collections::HashMap<_, _> = parsed.query_pairs().into_owned().collect();
             assert_eq!(pairs.get("code_challenge_method").map(String::as_str), Some("S256"));
+            assert!(pairs["scope"].split_whitespace().any(|scope| scope == "from-challenge"));
             let state = if valid { pairs["state"].as_str() } else { "wrong-state" };
             let mut callback = reqwest::Url::parse(&pairs["redirect_uri"]).unwrap();
             callback.query_pairs_mut().append_pair("code", "test-code").append_pair("state", state);
@@ -602,14 +609,14 @@ mod tests {
         let reserved = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = reserved.local_addr().unwrap().port();
         let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
-        let occupied = authorize_with_manager(CredentialStoreImpl::File(store.clone()), "pre-client", "test-secret", &[], Some(port), manager, |_| {}).await;
+        let occupied = authorize_with_manager(CredentialStoreImpl::File(store.clone()), "pre-client", "test-secret", &[], Some(port), None, manager, |_| {}).await;
         assert!(format!("{:#}", occupied.unwrap_err()).contains("callback port"));
         drop(reserved);
         let manager = AuthorizationManager::new_allowing_private_addresses(&url).await.unwrap();
         let (send, receive) = oneshot::channel();
         let login_store = store.clone();
         let task = tokio::spawn(async move {
-            authorize_with_manager(CredentialStoreImpl::File(login_store), "pre-client", "test-secret", &["specific-scope".into()], Some(port), manager, |url| { let _ = send.send(url); }).await
+            authorize_with_manager(CredentialStoreImpl::File(login_store), "pre-client", "test-secret", &["specific-scope".into()], Some(port), None, manager, |url| { let _ = send.send(url); }).await
         });
         let auth_url = receive.await.unwrap();
         let parsed = reqwest::Url::parse(&auth_url).unwrap();

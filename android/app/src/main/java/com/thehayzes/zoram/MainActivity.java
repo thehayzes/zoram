@@ -434,7 +434,8 @@ public class MainActivity extends Activity {
                 list.addView(label(statuses.getOrDefault(id, "Connecting..."), 14));
                 LinearLayout buttons = row();
                 buttons.addView(button("Edit", v -> editIntegration(item)), new LinearLayout.LayoutParams(0, -2, 1));
-                if ("mcp_o_auth".equals(item.optString("type"))) {
+                if ("mcp_o_auth".equals(item.optString("type"))
+                        || ("mcp_http".equals(item.optString("type")) && "Needs reconnect".equals(statuses.get(id)))) {
                     buttons.addView(button("Sign in", v -> invoke(object("action", "signin", "id", id))), new LinearLayout.LayoutParams(0, -2, 1));
                 }
                 buttons.addView(button("Delete", v -> new AlertDialog.Builder(this).setMessage("Delete this integration?")
