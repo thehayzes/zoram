@@ -164,22 +164,31 @@ fn voice_settings(ui: &mut egui::Ui, app: &mut super::AtomApp) {
         });
         app.local_services = None;
     }
-    ui.text_edit_singleline(&mut app.voice_config.http_bind);
-    ui.label("HTTP audio bind address (trusted networks only)");
-    ui.text_edit_singleline(&mut app.voice_config.onnx_runtime);
-    ui.label("ONNX Runtime library path (optional if bundled)");
-    ui.add_enabled_ui(!app.voice_model_installing, |ui| {
-        ui.text_edit_singleline(&mut app.voice_config.vad_model);
-        ui.label("Silero VAD model path");
-        ui.text_edit_singleline(&mut app.voice_config.stt_model);
-        ui.label("STT model directory");
-        ui.text_edit_singleline(&mut app.voice_config.tts_voice);
-        ui.label("Piper voice model path");
+    field(ui, "HTTP audio bind address (trusted networks only)", |ui| {
+        ui.text_edit_singleline(&mut app.voice_config.http_bind)
     });
-    ui.text_edit_singleline(&mut app.voice_config.ha_url);
-    ui.label("Home Assistant URL");
-    ui.add(egui::TextEdit::singleline(&mut app.voice_config.ha_token).password(true));
-    ui.label("Home Assistant token");
+    field(ui, "ONNX Runtime library path (optional if bundled)", |ui| {
+        ui.text_edit_singleline(&mut app.voice_config.onnx_runtime)
+    });
+    ui.add_enabled_ui(!app.voice_model_installing, |ui| {
+        field(ui, "Silero VAD model path", |ui| {
+            ui.text_edit_singleline(&mut app.voice_config.vad_model)
+        });
+        field(ui, "STT model directory", |ui| {
+            ui.text_edit_singleline(&mut app.voice_config.stt_model)
+        });
+        field(ui, "Piper voice model path", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.voice_config.tts_voice).hint_text("Path to an English Piper .onnx file"))
+        });
+        ui.weak("Keep the matching .onnx.json file beside the voice model.");
+    });
+    field(ui, "Home Assistant URL", |ui| {
+        ui.text_edit_singleline(&mut app.voice_config.ha_url)
+    });
+    field(ui, "Home Assistant token", |ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.voice_config.ha_token)
+            .password(true).hint_text("Paste a long-lived access token"))
+    });
     ui.checkbox(&mut app.voice_config.ha_first, "Route matched intents through Home Assistant first");
     ui.label("Acknowledgement phrases (one per line; leave empty to disable)");
     let mut phrases = app.voice_config.ack_phrases.join("\n");

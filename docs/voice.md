@@ -104,6 +104,11 @@ In an opt-in build, set the ONNX Runtime library, Silero v4 model, Parakeet int8
 model directory, and English Piper `.onnx` voice in voice settings. The Piper
 voice must have its `.onnx.json` configuration beside it. External STT/TTS
 commands are not used by this engine.
+For example, enter `C:\voices\en_US-example.onnx` as the voice model path and
+keep `en_US-example.onnx.json` in `C:\voices`. Only English Piper voices are
+currently supported. Save voice settings to reload the host.
+For Home Assistant routing, enter its URL and a long-lived access token created
+in your Home Assistant user profile; keep the token private.
 Alternatively, choose **Download default voice models** in desktop or Android
 voice settings. This explicitly downloads about 730 MB from GitHub and Hugging
 Face into the application's configuration directory, verifies each file's

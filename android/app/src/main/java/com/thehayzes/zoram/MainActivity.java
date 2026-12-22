@@ -492,11 +492,14 @@ public class MainActivity extends Activity {
             EditText vad = field(form, "Silero VAD model path", voice.optString("vad_model"), false);
             EditText stt = field(form, "STT model directory", voice.optString("stt_model"), false);
             EditText tts = field(form, "Piper voice model path", voice.optString("tts_voice"), false);
+            tts.setHint("Path to an English Piper .onnx file");
+            form.addView(label("Keep the matching .onnx.json file beside the voice model.", 13));
             voiceVad = vad;
             voiceStt = stt;
             voiceTts = tts;
             EditText haUrl = field(form, "Home Assistant URL", voice.optString("ha_url"), false);
             EditText haToken = field(form, "Home Assistant token", voice.optString("ha_token"), true);
+            haToken.setHint("Paste a long-lived access token");
             CheckBox haFirst = new CheckBox(this);
             haFirst.setText("Route matched intents through Home Assistant first");
             haFirst.setChecked(voice.optBoolean("ha_first", true));
