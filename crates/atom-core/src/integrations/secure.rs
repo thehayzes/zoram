@@ -24,6 +24,7 @@ trait SecretStore {
 
 struct KeyringStore;
 
+#[cfg(not(target_os = "android"))]
 impl KeyringStore {
     fn entry(id: Uuid) -> Result<keyring::Entry> {
         keyring::Entry::new("com.thehayzes.zoram.integration", &id.to_string())
@@ -31,6 +32,7 @@ impl KeyringStore {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 impl SecretStore for KeyringStore {
     fn get(&self, id: Uuid) -> Result<Kind> {
         let value = Self::entry(id)?
@@ -50,6 +52,59 @@ impl SecretStore for KeyringStore {
         match Self::entry(id)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error).context("remove integration credentials"),
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl KeyringStore {
+    fn path(id: Uuid) -> Result<std::path::PathBuf> {
+        Ok(crate::android::data_dir()
+            .context("Android data directory is not initialized")?
+            .join("integration-secrets")
+            .join(format!("{id}.bin")))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl SecretStore for KeyringStore {
+    fn get(&self, id: Uuid) -> Result<Kind> {
+        let encrypted =
+            std::fs::read(Self::path(id)?).context("read encrypted integration credentials")?;
+        let value = crate::android::decrypt(&format!("integration:{id}"), &encrypted)
+            .context("decrypt integration credentials")?;
+        serde_json::from_slice(&value).context("parse integration credentials")
+    }
+
+    fn put(&self, id: Uuid, kind: &Kind) -> Result<()> {
+        use std::io::Write;
+        let value = serde_json::to_vec(kind).context("serialize integration credentials")?;
+        let encrypted = crate::android::encrypt(&format!("integration:{id}"), &value)
+            .context("encrypt integration credentials")?;
+        let path = Self::path(id)?;
+        std::fs::create_dir_all(
+            path.parent()
+                .context("invalid integration credential path")?,
+        )?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        if let Err(error) = file.write_all(&encrypted).and_then(|_| file.flush()) {
+            drop(file);
+            if let Err(cleanup) = std::fs::remove_file(&path) {
+                tracing::warn!(%cleanup, "could not remove incomplete encrypted credentials");
+            }
+            return Err(error).context("write encrypted integration credentials");
+        }
+        Ok(())
+    }
+
+    fn remove(&self, id: Uuid) -> Result<()> {
+        match std::fs::remove_file(Self::path(id)?) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).context("remove encrypted integration credentials"),
         }
     }
 }

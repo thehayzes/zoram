@@ -97,7 +97,15 @@ impl FileStore {
         }
         let mut file = options.open(&tmp)?;
         let result = (|| -> Result<()> {
-            serde_json::to_writer(&mut file, &Saved { url: self.url.clone(), credentials })?;
+            let data = serde_json::to_vec(&Saved { url: self.url.clone(), credentials })?;
+            #[cfg(target_os = "android")]
+            let data = {
+                let encrypted = crate::android::encrypt(&self.encryption_context()?, &data)?;
+                let mut wrapped = b"ZORAMENC1".to_vec();
+                wrapped.extend(encrypted);
+                wrapped
+            };
+            file.write_all(&data)?;
             file.flush()?;
             drop(file);
             std::fs::rename(&tmp, &self.path)?;
@@ -107,6 +115,13 @@ impl FileStore {
             let _ = std::fs::remove_file(&tmp);
         }
         result
+    }
+
+    #[cfg(target_os = "android")]
+    fn encryption_context(&self) -> Result<String> {
+        let name = self.path.file_name().and_then(|name| name.to_str())
+            .context("invalid OAuth credential filename")?;
+        Ok(format!("oauth:{name}"))
     }
 }
 
@@ -119,8 +134,23 @@ impl CredentialStore for FileStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(AuthError::CredentialStoreError(error.to_string())),
         };
+        #[cfg(target_os = "android")]
+        let (data, legacy) = if let Some(encrypted) = data.strip_prefix(b"ZORAMENC1") {
+            let context = self.encryption_context().map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
+            (crate::android::decrypt(&context, encrypted)
+                .map_err(|e| AuthError::CredentialStoreError(e.to_string()))?, false)
+        } else {
+            (data, true)
+        };
         let saved: Saved = serde_json::from_slice(&data).map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
-        Ok((saved.url == self.url).then_some(saved.credentials))
+        if saved.url != self.url {
+            return Ok(None);
+        }
+        #[cfg(target_os = "android")]
+        if legacy {
+            self.save_file(saved.credentials.clone()).map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
+        }
+        Ok(Some(saved.credentials))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> std::result::Result<(), AuthError> {
@@ -615,6 +645,53 @@ mod tests {
         assert!(validate_url("http://example.com/mcp").is_err());
         assert!(validate_url("https://user:pass@example.com/mcp").is_err());
         assert!(validate_url("https://example.com/mcp").is_ok());
+    }
+
+    #[cfg(target_os = "android")]
+    #[tokio::test]
+    async fn android_oauth_migrates_matching_legacy_credentials_and_rejects_tampering() {
+        #[derive(Default)]
+        struct TestStorage(Mutex<std::collections::HashMap<String, (String, Vec<u8>)>>);
+        impl crate::android::SecureStorage for TestStorage {
+            fn encrypt(&self, context: &str, plaintext: &[u8]) -> Result<Vec<u8>> {
+                let id = Uuid::new_v4().to_string();
+                self.0.lock().unwrap().insert(id.clone(), (context.into(), plaintext.into()));
+                Ok(id.into_bytes())
+            }
+
+            fn decrypt(&self, context: &str, ciphertext: &[u8]) -> Result<Vec<u8>> {
+                let id = std::str::from_utf8(ciphertext)?;
+                let entries = self.0.lock().unwrap();
+                let (stored_context, plaintext) = entries.get(id).context("unknown ciphertext")?;
+                anyhow::ensure!(stored_context == context, "wrong encryption context");
+                Ok(plaintext.clone())
+            }
+        }
+
+        crate::android::set_secure_storage(Box::new(TestStorage::default()));
+        let store = test_store("https://example.com/mcp");
+        std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        let credentials: StoredCredentials = serde_json::from_value(serde_json::json!({
+            "client_id": "legacy-client",
+            "token_response": null,
+            "granted_scopes": [],
+            "token_received_at": null,
+            "issuer": null
+        })).unwrap();
+        let legacy = serde_json::to_vec(&Saved { url: store.url.clone(), credentials }).unwrap();
+        std::fs::write(&store.path, &legacy).unwrap();
+        let other = FileStore { url: "https://other.example/mcp".into(), ..store.clone() };
+        assert!(other.load().await.unwrap().is_none());
+        assert_eq!(std::fs::read(&store.path).unwrap(), legacy);
+        assert!(store.load().await.unwrap().is_some());
+        let encrypted = std::fs::read(&store.path).unwrap();
+        assert!(encrypted.starts_with(b"ZORAMENC1"));
+        assert!(!String::from_utf8_lossy(&encrypted).contains("legacy-client"));
+        assert!(store.load().await.unwrap().is_some());
+        std::fs::write(&store.path, b"ZORAMENC1tampered").unwrap();
+        assert!(store.load().await.is_err());
+        std::fs::remove_file(&store.path).unwrap();
+        std::fs::remove_dir(store.path.parent().unwrap()).unwrap();
     }
 
     #[cfg(not(target_os = "android"))]

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use uuid::Uuid;
 
-#[cfg(not(target_os = "android"))]
 mod secure;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,26 +169,12 @@ pub fn load() -> Result<Vec<Integration>> {
     let Some(path) = path().filter(|p| p.exists()) else {
         return Ok(Vec::new());
     };
-    #[cfg(not(target_os = "android"))]
-    return secure::load(&path);
-    #[cfg(target_os = "android")]
-    {
-    let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    serde_json::from_str(&text).map_err(|error| {
-        // Keep the unreadable file so saving a new list does not destroy it.
-        let backup = path.with_extension("json.bak");
-        let _ = std::fs::rename(&path, &backup);
-        anyhow::anyhow!("{} is invalid ({error}); it was moved to {}", path.display(), backup.display())
-    })
-    }
+    secure::load(&path)
 }
 
 pub fn save(integrations: &[Integration]) -> Result<()> {
     let path = path().context("no config directory available")?;
-    #[cfg(not(target_os = "android"))]
-    return secure::save(&path, integrations);
-    #[cfg(target_os = "android")]
-    save_at(&path, integrations)
+    secure::save(&path, integrations)
 }
 
 fn save_at<T: Serialize>(path: &std::path::Path, integrations: &[T]) -> Result<()> {

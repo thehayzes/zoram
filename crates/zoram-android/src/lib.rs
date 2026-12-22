@@ -11,6 +11,65 @@ struct App {
 
 static APP: OnceLock<Mutex<Option<App>>> = OnceLock::new();
 
+#[cfg(target_os = "android")]
+struct AndroidSecureStorage {
+    vm: jni::JavaVM,
+    class: jni::objects::GlobalRef,
+}
+
+#[cfg(target_os = "android")]
+impl AndroidSecureStorage {
+    fn call(&self, method: &str, context: &str, input: &[u8]) -> anyhow::Result<Vec<u8>> {
+        use anyhow::Context;
+        use jni::objects::{JByteArray, JObject, JValue};
+
+        let mut env = self.vm.attach_current_thread().context("attach Android credential thread")?;
+        let context = env.new_string(context).context("create Android credential context")?;
+        let input = env.byte_array_from_slice(input).context("create Android credential input")?;
+        let context = JObject::from(context);
+        let input = JObject::from(input);
+        let result = env.call_static_method(
+            &self.class,
+            method,
+            "(Ljava/lang/String;[B)[B",
+            &[JValue::Object(&context), JValue::Object(&input)],
+        );
+        let result = match result {
+            Ok(value) => value.l().context("read Android credential result")?,
+            Err(error) => {
+                if env.exception_check().context("check Android credential exception")? {
+                    env.exception_clear().context("clear Android credential exception")?;
+                }
+                return Err(anyhow::anyhow!("Android Keystore operation failed: {error}"));
+            }
+        };
+        env.convert_byte_array(JByteArray::from(result)).context("read Android credential bytes")
+    }
+}
+
+#[cfg(target_os = "android")]
+impl atom_core::android::SecureStorage for AndroidSecureStorage {
+    fn encrypt(&self, context: &str, plaintext: &[u8]) -> anyhow::Result<Vec<u8>> {
+        self.call("seal", context, plaintext)
+    }
+
+    fn decrypt(&self, context: &str, ciphertext: &[u8]) -> anyhow::Result<Vec<u8>> {
+        self.call("unseal", context, ciphertext)
+    }
+}
+
+#[cfg(target_os = "android")]
+fn initialize_secure_storage(env: &JNIEnv<'_>, class: &JClass<'_>) -> Result<(), String> {
+    static INITIALIZED: OnceLock<()> = OnceLock::new();
+    if INITIALIZED.get().is_none() {
+        let vm = env.get_java_vm().map_err(|error| error.to_string())?;
+        let class = env.new_global_ref(class).map_err(|error| error.to_string())?;
+        atom_core::android::set_secure_storage(Box::new(AndroidSecureStorage { vm, class }));
+        INITIALIZED.get_or_init(|| ());
+    }
+    Ok(())
+}
+
 fn app() -> &'static Mutex<Option<App>> {
     APP.get_or_init(|| Mutex::new(None))
 }
@@ -217,10 +276,13 @@ fn request(value: Value) -> Result<Value, String> {
 
 #[no_mangle]
 pub extern "system" fn Java_com_thehayzes_zoram_NativeBridge_request(
-    mut env: JNIEnv, _class: JClass, input: JString,
+    mut env: JNIEnv, class: JClass, input: JString,
 ) -> jstring {
-    let result = env.get_string(&input)
-        .map_err(|e| e.to_string())
+    #[cfg(target_os = "android")]
+    let initialization = initialize_secure_storage(&env, &class);
+    #[cfg(not(target_os = "android"))]
+    let initialization = { let _ = class; Ok::<_, String>(()) };
+    let result = initialization.and_then(|_| env.get_string(&input).map_err(|e| e.to_string()))
         .and_then(|s| serde_json::from_str::<Value>(&s.to_string_lossy()).map_err(|e| e.to_string()))
         .and_then(request)
         .unwrap_or_else(|error| json!({"error":error}));

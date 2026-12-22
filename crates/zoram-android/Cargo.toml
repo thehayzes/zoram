@@ -9,6 +9,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 atom-core = { path = "../atom-core" }
+anyhow.workspace = true
 jni = "0.21"
 serde_json.workspace = true
 uuid = { version = "1", features = ["v4"] }

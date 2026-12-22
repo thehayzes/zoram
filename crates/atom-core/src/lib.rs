@@ -28,6 +28,26 @@ pub mod android {
     use std::{path::PathBuf, sync::OnceLock};
 
     static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+    static SECURE_STORAGE: OnceLock<Box<dyn SecureStorage>> = OnceLock::new();
+
+    pub trait SecureStorage: Send + Sync {
+        fn encrypt(&self, context: &str, plaintext: &[u8]) -> anyhow::Result<Vec<u8>>;
+        fn decrypt(&self, context: &str, ciphertext: &[u8]) -> anyhow::Result<Vec<u8>>;
+    }
+
+    pub fn set_secure_storage(storage: Box<dyn SecureStorage>) {
+        SECURE_STORAGE.get_or_init(|| storage);
+    }
+
+    pub(crate) fn encrypt(context: &str, plaintext: &[u8]) -> anyhow::Result<Vec<u8>> {
+        use anyhow::Context;
+        SECURE_STORAGE.get().context("Android secure storage is not initialized")?.encrypt(context, plaintext)
+    }
+
+    pub(crate) fn decrypt(context: &str, ciphertext: &[u8]) -> anyhow::Result<Vec<u8>> {
+        use anyhow::Context;
+        SECURE_STORAGE.get().context("Android secure storage is not initialized")?.decrypt(context, ciphertext)
+    }
 
     pub fn set_data_dir(path: PathBuf) -> Result<(), PathBuf> {
         if DATA_DIR.get().is_some_and(|existing| existing == &path) {

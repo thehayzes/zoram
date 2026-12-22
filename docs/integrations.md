@@ -34,17 +34,18 @@ and it cannot bundle a provider client ID until the provider has registered Zora
 Desktop OAuth credentials now use native `keyring-rs` backends: Windows Credential
 Manager, macOS Keychain, and Linux Secret Service/keyutils support. The existing
 `oauth/{integration-id}.json` credential files are migrated into the OS store on first
-desktop load and removed only after a successful save. Android retains its private
-file store because no OS keyring backend is available there.
+desktop load and removed only after a successful save.
 
 On desktop, integration connection settings (including Home Assistant and MCP
 tokens, private URLs, OAuth client secrets, and local server arguments and
 environment) are also stored in the OS credential store. Existing plaintext
 integration settings are migrated only after the credential store accepts them.
 If credentials cannot be loaded, the desktop app shows the error and prevents
-editing integrations until it is restarted after the store is repaired. Android
-integration settings and OAuth tokens are still stored in app-private files;
-they have not yet been moved to Android Keystore.
+editing integrations until it is restarted after the store is repaired. On Android,
+integration settings and OAuth credentials are encrypted in app-private files using
+a non-exportable Android Keystore key; matching legacy plaintext records migrate
+when loaded. Android Keystore stores the encryption key, not arbitrary token data.
+Voice settings remain separate and are not yet protected by these changes.
 
 ## MCP authorization requirements
 

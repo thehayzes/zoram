@@ -8761,6 +8761,7 @@ dependencies = [
 name = "zoram-android"
 version = "0.10.9"
 dependencies = [
+ "anyhow",
  "atom-core",
  "jni 0.21.1",
  "serde_json",
