@@ -6,6 +6,8 @@ mod capture;
 #[cfg(feature = "voice")]
 mod clips;
 #[cfg(feature = "voice")]
+mod host;
+#[cfg(feature = "voice")]
 mod pipeline;
 #[cfg(feature = "voice")]
 mod session;
@@ -13,6 +15,8 @@ mod router;
 pub use capture::{CaptureResult, UtteranceCapture};
 #[cfg(feature = "voice")]
 pub use clips::{ClipServer, ClipStore};
+#[cfg(feature = "voice")]
+pub use host::{run_with_engines, VoiceStages};
 #[cfg(feature = "voice")]
 pub use pipeline::{run_utterance, AudioInput, PipelineEvent};
 #[cfg(feature = "voice")]

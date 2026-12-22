@@ -102,6 +102,19 @@ pub async fn run_satellite_session(
     router: &mut impl Router,
     tts: &mut impl Tts,
 ) -> Result<()> {
+    run_session(satellite, clip_server, clips, vad, stt, router, tts, || {}).await
+}
+
+pub(super) async fn run_session(
+    satellite: &crate::voice_config::SatelliteConfig,
+    clip_server: SocketAddr,
+    clips: &ClipStore,
+    vad: &mut impl Vad,
+    stt: &mut impl Stt,
+    router: &mut impl Router,
+    tts: &mut impl Tts,
+    connected: impl FnOnce(),
+) -> Result<()> {
     let mut client = connect_satellite(satellite).await?;
     // Validate the interface before claiming the satellite's voice assistant.
     let _ = clips.url(clip_server, client.stream.local_addr()?, uuid::Uuid::nil())?;
@@ -115,6 +128,7 @@ pub async fn run_satellite_session(
             .encode_to_vec(),
         )
         .await?;
+    connected();
     loop {
         let (kind, payload) = client.receive().await?;
         match kind {

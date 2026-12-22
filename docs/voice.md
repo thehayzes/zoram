@@ -39,6 +39,12 @@ stages are tested with mock engines and a mock HA server. An isolated session
 connects them to ESPHome audio and FLAC playback in fake-satellite tests, but
 is not yet started by the application or connected to its LLM agent.
 
+The feature-gated host supervisor runs a separate reconnecting session per
+satellite and owns the shared clip server. Its engine factory recreates
+per-stream VAD and router state on reconnect; callers must share resident
+STT/TTS handles themselves. Fake-device tests cover reconnect, independent
+failures, and shutdown. It is not enabled in the application.
+
 An opt-in `voice_engine::tests::real_models_process_bundled_speech_and_generate_audio`
 test runs Silero VAD, Whisper tiny.en, and Piper lessac-low on CPU using public
 Sherpa model bundles and the bundled recording. Set `ZORAM_TEST_VOICE_MODELS`
