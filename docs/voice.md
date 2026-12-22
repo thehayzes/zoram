@@ -95,6 +95,11 @@ and package with `cargo deb -p atom-app --variant voice --no-build`. These scrip
 verify the official runtime archive before extracting it. The runtime defaults
 to the bundled location when its setting is blank. These packaging options
 are not enabled in the release workflow.
+The experimental macOS packaging script also builds the Intel runtime from the
+pinned ONNX Runtime source and combines it with the verified official Apple
+Silicon library. Run the manually triggered **Experimental macOS voice
+runtime** workflow to build and check both architectures before considering it
+for release.
 Use a compatible [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases/tag/v1.24.2)
 library for the target platform. Tested model sources are
 [Silero v4](https://github.com/snakers4/silero-vad/tree/v4.0/files),

@@ -1,0 +1,40 @@
+name: Experimental macOS voice runtime
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  runtime:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/onnxruntime
+          ref: 058787ceead760166e3c50a0a4cba8a833a6f53f
+          submodules: recursive
+          path: target/onnxruntime-source
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build universal ONNX Runtime
+        run: bash packaging/macos/voice-runtime.sh target/onnxruntime-source
+      - name: Verify runtime on Apple Silicon and Intel
+        env:
+          ZORAM_ONNX_RUNTIME: ${{ github.workspace }}/target/voice-runtime-macos/libonnxruntime.dylib
+        run: |
+          cargo test --locked -p atom-core --features voice-onnx --target aarch64-apple-darwin bundled_runtime_loads -- --ignored --test-threads=1
+          cargo test --locked -p atom-core --features voice-onnx --target x86_64-apple-darwin bundled_runtime_loads -- --ignored --test-threads=1
+      - name: Build experimental disk image
+        env:
+          ZORAM_VOICE_ONNX: "1"
+        run: bash packaging/macos/build.sh 0.0.0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-voice-experimental
+          path: dist/*-macos-universal.dmg
+          if-no-files-found: error
